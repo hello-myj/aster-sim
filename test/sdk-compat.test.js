@@ -36,7 +36,7 @@ test('ABI 4.5 keeps optional player calls linkable without advertising a backend
   const { checkManifest } = require('../src/package');
   const manifest = { id: 'test.optional', abi: { min: '4.5.0' }, permissions: [] };
   checkManifest(manifest);
-  assert.throws(() => checkManifest({ ...manifest, abi: { min: '4.6.1' } }), /unsupported ABI/);
+  assert.throws(() => checkManifest({ ...manifest, abi: { min: '4.7.1' } }), /unsupported ABI/);
   assert.throws(() => checkManifest({ ...manifest, supported_boards: 'test' }), /supported_boards/);
   assert.throws(() => checkManifest({ ...manifest, requires: 'display' }), /Invalid requires/);
   assert.throws(() => checkManifest({ ...manifest, requires: Array(9).fill('touch') }), /Invalid requires/);
@@ -45,6 +45,12 @@ test('ABI 4.5 keeps optional player calls linkable without advertising a backend
   t.after(() => host.stop());
   const api = host.imports();
   assert.equal(api.aster_system_has_feature(23), 0);
+  assert.equal(api.aster_system_has_feature(24), 0);
+  assert.equal(api.aster_system_has_feature(25), 0);
+  assert.equal(api.aster_gfx_accel_get_info(0, 0), -3);
+  assert.equal(api.aster_gfx_accel_render(0, 0), -3);
+  assert.equal(api.aster_gfx_accel_render_batch(0, 2), -3);
+  assert.equal(api.aster_cli_exec(0, 0, 0, 0), -3);
   for (const name of ['aster_player_get_info', 'aster_player_control', 'aster_player_bt_list'])
     assert.equal(api[name](0, 0), -3);
   assert.throws(() => new Host({ manifest: { ...manifest, requires: ['media-player'] } }),

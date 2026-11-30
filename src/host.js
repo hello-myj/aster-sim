@@ -382,6 +382,10 @@ class Host {
       aster_player_get_info: () => E.UNSUPPORTED,
       aster_player_control: () => E.UNSUPPORTED,
       aster_player_bt_list: () => E.UNSUPPORTED,
+      aster_gfx_accel_get_info: () => E.UNSUPPORTED,
+      aster_gfx_accel_render: () => E.UNSUPPORTED,
+      aster_gfx_accel_render_batch: () => E.UNSUPPORTED,
+      aster_cli_exec: () => E.UNSUPPORTED,
       aster_system_has_feature: bit => (this.features.has(bit) ? 1 : 0),
       aster_app_exit: code => {
         this.exitCode = code;
