@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "abi": "4.7.0",
-  "sdkCommit": "2b10f79661234d37a6aab67b9ef51bfe2d06065d",
+  "sdkCommit": "e89a28f84839240a442887ac4b177989fbe144bd",
   "imports": [
     "__cxa_allocate_exception",
     "__cxa_begin_catch",

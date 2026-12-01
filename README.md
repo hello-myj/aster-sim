@@ -11,7 +11,9 @@
 .\aster-desktop.cmd --profile lckfb-s3 --app 路径/应用.ast --resources 路径/resources
 ```
 
-桌面提供鱼鹰光电 P4C5（480×480）、立创实战派（240×320）和自定义尺寸。源码的 APP 契约是 ABI 4.6。运行录音 APP 时，CLI 的 `--pcm-input` 可提供 44.1 kHz、双声道 S16LE 测试音频，连续采集会按模拟采样时钟循环读取。板型与必需能力在启动时检查。系统播放器后端和经典蓝牙链路需在实机验证；更改模拟分辨率只会改变布局。
+桌面提供鱼鹰光电 P4C5（480×480）、立创实战派（240×320）和自定义尺寸。源码的 APP 契约是 ABI 4.7。运行录音 APP 时，CLI 的 `--pcm-input` 可提供 44.1 kHz、双声道 S16LE 测试音频，连续采集会按模拟采样时钟循环读取。板型与必需能力在启动时检查。系统播放器后端和经典蓝牙链路需在实机验证；更改模拟分辨率只会改变布局。
+
+图形加速和设备 APP CLI 导入可链接，调用返回 `ASTER_ENOTSUP`。用 [3D 基准测试](https://github.com/hello-myj/aster-apps/tree/main/GraphicsBench) 检查软件绘制、场景与分辨率切换，设备加速性能在真机测量。
 
 游戏音效与录屏音轨见[音频说明](docs/continuous-audio.md)。固定输入复测可用[命令行回放](docs/replay.md)。
 
