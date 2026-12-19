@@ -662,6 +662,8 @@ class Window(QMainWindow):
                     ),
                 )
         elif kind == 'ready':
+            # A direct APP-to-APP switch can send ready without a preceding home.
+            self.stop_audio(release_effects=True)
             self.active = message['manifest']
             self.overlay = False
             size = (message['width'], message['height'])
@@ -687,6 +689,8 @@ class Window(QMainWindow):
                     )
                     self.core.write(f'B {len(raw)}\n'.encode() + raw)
         elif kind == 'home':
+            # Also handles a crashed worker that never sent its unload messages.
+            self.stop_audio(release_effects=True)
             if self.active:
                 self.active = None
                 self.overlay = False
@@ -747,6 +751,16 @@ class Window(QMainWindow):
                 if written > 0:
                     del self.pcm_queue[:written]
 
+    def stop_audio(self, *, release_effects=False):
+        # The host keeps effect handles across audio_stop and audio_start_file.
+        self.native_command('Z' if release_effects else 'Z stop')
+        self.music_session = None
+        self.music.stop()
+        self.music.setSource(QUrl())
+        self.pcm_queue.clear()
+        if self.record_audio:
+            self.record_audio.reset('music')
+
     def audio_message(self, message):
         op = message.get('op')
         handle = message.get('handle', 0)
@@ -797,13 +811,7 @@ class Window(QMainWindow):
             self.music_output.setVolume(message.get('volume', 70) / 100)
             self.music.play()
         elif op == 'stop':
-            self.native_command('Z')
-            self.music_session = None
-            self.music.stop()
-            self.music.setSource(QUrl())
-            self.pcm_queue.clear()
-            if self.record_audio:
-                self.record_audio.reset('music')
+            self.stop_audio()
         elif op == 'pause':
             self.music.pause()
         elif op == 'resume':

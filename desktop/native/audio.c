@@ -83,9 +83,18 @@ void desktop_audio_command(const char *line)
         return;
     }
     if (op == 'Z') {
+        /* A music change stops playback, but the APP still owns its handles.
+         * Only a session boundary (bare Z) releases their PCM. */
+        bool keep = strcmp(line, "Z stop") == 0;
         for (int i = 0; i < 4; i++) {
-            free(slots[i].data);
-            memset(&slots[i], 0, sizeof(slots[i]));
+            if (keep) {
+                audio_effect_voice_t *v = &slots[i].voice;
+                v->playing = v->stopping = false;
+                v->phase = 0;
+            } else {
+                free(slots[i].data);
+                memset(&slots[i], 0, sizeof(slots[i]));
+            }
         }
         paused = false;
         return;
