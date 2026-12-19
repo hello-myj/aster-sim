@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse
 import base64
+import binascii
 import json
 import hashlib
 import os
@@ -13,6 +14,7 @@ import sys
 import time
 import tempfile
 import tomllib
+import zlib
 
 from PySide6.QtCore import Qt, QProcess, QTimer, Signal, QEvent, QSize, QUrl
 from PySide6.QtMultimedia import (
@@ -61,6 +63,41 @@ FIRMWARE_ROOT = (
 )
 CONFIG_DIR = FIRMWARE_ROOT / 'config'
 STATE_ROOT = Path(sys.executable).parent if getattr(sys, 'frozen', False) else ROOT
+
+
+def decode_app_frame(message, size):
+    """Return the Qt image and, when available, the original packed RGB565 rows."""
+    width, height = size
+    codec = message.get('codec', 'png')
+    if codec == 'rgb565-z' and (message.get('width'), message.get('height')) != size:
+        return None
+    try:
+        data = base64.b64decode(message['data'], validate=True)
+        if codec == 'rgb565-z':
+            length = width * height * 2
+            decoder = zlib.decompressobj()
+            raw = decoder.decompress(data, length + 1)
+            if len(raw) != length or not decoder.eof or decoder.unused_data:
+                return None
+            image = QImage(raw, width, height, width * 2, QImage.Format.Format_RGB16).copy()
+            return image, raw
+        if codec == 'png':
+            image = QImage.fromData(data, 'PNG')
+            if not image.isNull() and (image.width(), image.height()) == size:
+                return image, None
+    except (binascii.Error, zlib.error, ValueError):
+        return None
+    return None
+
+
+def packed_rgb565(image):
+    # Qt pads odd-width RGB16 scanlines, whereas the native core requires w*2.
+    frame = image.convertToFormat(QImage.Format.Format_RGB16)
+    raw = bytes(frame.constBits())
+    pitch, row = frame.bytesPerLine(), frame.width() * 2
+    if pitch == row:
+        return raw
+    return b''.join(raw[i : i + row] for i in range(0, len(raw), pitch))
 
 
 def distribution():
@@ -425,6 +462,7 @@ class Window(QMainWindow):
                     'state': str(self.state()),
                     'width': self.base_size[0],
                     'height': self.base_size[1],
+                    'rgb565Frames': sys.byteorder == 'little' and os.getenv('ASTER_DESKTOP_RGB565') != '0',
                     'network': True,
                     'wifi': True,
                     'noAudio': False,
@@ -675,19 +713,17 @@ class Window(QMainWindow):
                 f"{self.active.get('name')} · {size[0]} × {size[1]} · WASM 桌面执行"
             )
         elif kind == 'frame':
-            image = QImage.fromData(base64.b64decode(message['data']), 'PNG')
-            if not image.isNull() and self.active:
-                if not self.overlay:
-                    self.screen.set_image(image)
-                if self.core and self.core.bytesToWrite() < 2 * 1024 * 1024 and not self.overlay:
-                    frame = image.convertToFormat(QImage.Format.Format_RGB16)
-                    raw = bytes(frame.constBits())
-                    # QImage pads rows; the native port expects a tightly packed frame.
-                    raw = b''.join(
-                        raw[y * frame.bytesPerLine() : y * frame.bytesPerLine() + frame.width() * 2]
-                        for y in range(frame.height())
-                    )
-                    self.core.write(f'B {len(raw)}\n'.encode() + raw)
+            if not self.active or self.overlay:
+                return
+            decoded = decode_app_frame(message, self.native_size)
+            if decoded is None:
+                return
+            image, raw = decoded
+            self.screen.set_image(image)
+            if self.core and self.core.bytesToWrite() < 2 * 1024 * 1024:
+                if raw is None:
+                    raw = packed_rgb565(image)
+                self.core.write(f'B {len(raw)}\n'.encode() + raw)
         elif kind == 'home':
             # Also handles a crashed worker that never sent its unload messages.
             self.stop_audio(release_effects=True)

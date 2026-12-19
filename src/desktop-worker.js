@@ -1,11 +1,21 @@
 'use strict';
 const { parentPort: threadPort, workerData: threadData } = require('node:worker_threads');
+const { performance } = require('node:perf_hooks');
+
+// Account for time spent running the APP and encoding its frame. After a long
+// stall, restart at the current time instead of replaying missed deadlines.
+function nextDeadline(previous, started, fps) {
+  const period = 1000 / fps;
+  return (started - previous >= period ? started : previous) + period;
+}
+
 function boot(port, options) {
   const fs = require('node:fs'),
     { Host } = require('./host'),
     { DesktopCatalog } = require('./desktop-catalog');
   let host,
     timer,
+    deadline,
     finished = false;
   const registry = new DesktopCatalog(options.state),
     catalog = registry.list();
@@ -39,10 +49,12 @@ function boot(port, options) {
     });
     send({ type: 'ready', width: host.width, height: host.height, manifest: pkg.manifest });
     host.start();
+    deadline = performance.now();
     run();
   }
   function run() {
     try {
+      const started = performance.now();
       host.tick();
       if (host.exitCode !== null) {
         const next = host.switchTo;
@@ -56,7 +68,8 @@ function boot(port, options) {
         return;
       }
       send({ type: 'heartbeat', frames: host.frame });
-      timer = setTimeout(run, 1000 / host.fps);
+      deadline = nextDeadline(deadline, started, host.fps);
+      timer = setTimeout(run, Math.max(1, deadline - performance.now()));
     } catch (e) {
       home(e);
     }
@@ -78,8 +91,9 @@ function boot(port, options) {
     home(e);
   }
 }
-if (threadPort) boot(threadPort, threadData);
-else
+module.exports = { nextDeadline };
+if (require.main === module && threadPort) boot(threadPort, threadData);
+else if (require.main === module)
   process.once('message', data =>
     boot(
       {

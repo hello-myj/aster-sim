@@ -88,6 +88,7 @@ function boot(parentPort, workerData) {
     const fault = replay?.config.faults || {};
     host = new Host(pkg, {
       ...workerData,
+      rgb565Frames: false, // Browser and CLI consumers expect PNG frames.
       memoryStorage,
       catalog,
       send,

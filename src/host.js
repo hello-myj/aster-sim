@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { deflateSync, inflateSync } = require('node:zlib');
 const { FEATURES } = require('./replay');
 const { Network } = require('./network');
 const { Http } = require('./http');
@@ -165,7 +166,9 @@ class Host {
       this.storageFs.mkdirSync(path.join(this.shared, x), { recursive: true });
     this.maxLinear = declaredMax(this.manifest);
     this.fit = null;
-    this.screen = createCanvas(this.width, this.height);
+    this.rgb565Frames = options.rgb565Frames ?? (process.env.ASTER_DESKTOP_RGB565 === '1');
+    this.screenCanvas = createCanvas(this.width, this.height);
+    this.pendingPixels = null;
     this.presentCount = 0;
     this.send = options.send || (() => {});
     const unavailable = this.launchRestriction(this.manifest);
@@ -324,7 +327,26 @@ class Host {
   syncOut(s) {
     if (s.ptr) to565(s.canvas).copy(this.buffer(), s.ptr);
   }
+  // Screenshots and replay digests may request the last presented image after
+  // the APP has already reused or freed its surface. Keep the encoded snapshot.
+  get screen() {
+    if (this.pendingPixels) {
+      from565(this.screenCanvas, inflateSync(this.pendingPixels));
+      this.pendingPixels = null;
+    }
+    return this.screenCanvas;
+  }
   present(s) {
+    if (this.rgb565Frames && s.ptr && !s.flags && s.w === this.width && s.h === this.height) {
+      const data = deflateSync(this.bytes(s.ptr, s.w * s.h * 2), { level: 1 });
+      this.pendingPixels = data;
+      this.fit = null;
+      this.presentCount++;
+      this.send({ type: 'frame', codec: 'rgb565-z', width: s.w, height: s.h, data });
+      return 0;
+    }
+    // The composite below replaces the whole screen, including letterbox bars.
+    this.pendingPixels = null;
     this.syncIn(s);
     const c = this.screen.getContext('2d');
     c.fillStyle = '#000';
@@ -525,7 +547,7 @@ class Host {
       aster_gfx_fonts_pending: () => 0,
       aster_gfx_text_w: (px, p, n) => {
         if (this.firmwareFonts) return this.firmwareFonts.measure(px, this.string(p, n));
-        const c = this.screen.getContext('2d');
+        const c = this.screenCanvas.getContext('2d');
         textFont(c, px);
         return Math.ceil(c.measureText(this.string(p, n)).width);
       },
