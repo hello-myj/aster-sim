@@ -28,6 +28,10 @@ add_executable(aster-desktop-core ${ASTER_COMMON_POWER_UI} core.c port.c audio.c
   ${LV_SOURCES}
   "${ASTER_FIRMWARE}/third_party/lvgl/src/libs/bin_decoder/lv_bin_decoder.c"
   "${ASTER_FIRMWARE}/third_party/lvgl/src/libs/rle/lv_rle.c")
+# Older firmware keeps the Wi-Fi keyboard inside wifi_settings.c.
+if(EXISTS "${UI}/launcher/keyboard.c")
+  target_sources(aster-desktop-core PRIVATE "${UI}/launcher/keyboard.c")
+endif()
 add_dependencies(aster-desktop-core aster_system_fonts)
 target_include_directories(aster-desktop-core PRIVATE ${ASTER_COMMON_INCLUDE_DIRS} include . "${UI}" "${UI}/launcher"
   "${ASTER_FIRMWARE}/common/port" "${ASTER_FIRMWARE}/common/net"

@@ -3,6 +3,23 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aster-sim
+      - uses: actions/checkout@v4
+        with:
+          repository: hello-myj/aster-firmware
+          ref: 72d95e734ecc9baba43b9bfcd4f8c0a81ef7198c
+          path: aster-firmware
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the desktop core with the firmware launcher
+        working-directory: aster-sim
+        run: python desktop/build_native.py
   test:
     runs-on: ubuntu-24.04
     steps:
