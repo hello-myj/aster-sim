@@ -1,6 +1,6 @@
-const { legacy } = require('../src/net');
-('use strict');
-// ABI 3.12 WebSocket/WSS simulation tests against a real Node `ws` peer:
+'use strict';
+const { netFixture } = require('./net-fixture');
+// WebSocket/WSS simulation tests against a real Node `ws` peer:
 // wire content with boundaries, bounded single-slot ordering, stable error
 // domain, device-wide client quota, shared TLS lease, terminal handle
 // retention and stop cleanup. TLS/cert and packaged-APP cases require their
@@ -32,9 +32,8 @@ function setup(t, extra = {}) {
     { network: true, ...extra }
   );
   h.memory = new WebAssembly.Memory({ initial: 1 });
-  const a = h.imports();
   t.after(() => h.stop());
-  return { h, a, n: legacy(h) };
+  return { h, n: netFixture(h) };
 }
 async function peer(t, options = null, port = 0) {
   const clients = new Set(),
@@ -53,6 +52,11 @@ async function peer(t, options = null, port = 0) {
   const app = options ? https.createServer(options, handler) : http.createServer(handler);
   app.on('upgrade', (req, sock, head) => {
     const pathname = new URL(req.url, 'http://local').pathname;
+    if (pathname === '/auth') {
+      log.verified = req.headers.authorization === 'Bearer test-only' &&
+        req.headers['client-id'] === 'local' && req.headers['device-id'] === 'test' &&
+        req.headers['protocol-version'] === '1';
+    }
     if (pathname === '/badaccept') {
       sock.end(
         'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: invalid\r\n\r\n'
@@ -401,6 +405,18 @@ test('WS permission and capability gates', async t => {
   assert.equal(x.n.aster_ws_connect(100, len, 1000), -3);
 });
 const certDir = process.env.ASTER_WS_TEST_CERTS;
+test('WSS metadata rejects invalid fields, duplicates, plain transport and bad spans', t => {
+  const x = setup(t);
+  const connect = (url, fields) => x.n.aster_ws_connect_with_headers(
+    100, put(x, 100, url), 700, put(x, 700, fields), 4000);
+  assert.equal(connect('ws://localhost/', 'Authorization: a\r\n'), -1);
+  for (const value of ['', 'Host: example.org\r\n', 'Client-Id: a\n',
+    'Device-Id: a\r\ndevice-id: b\r\n', 'Client-Id: a\r\n\r\n',
+    'Device-Id: a\0b\r\n', 'Authorization: a\r\n folded\r\n',
+    'Protocol-Version: \r\n', 'Client-Id: ' + 'q'.repeat(768) + '\r\n'])
+    assert.equal(connect('wss://localhost/', value), -1);
+  assert.equal(x.n.aster_ws_connect_with_headers(100, 16, 65535, 9, 4000), -1);
+});
 test(
   'WSS real trust, name/date rejection and shared TLS lease with HTTPS',
   { skip: !certDir },
@@ -409,8 +425,13 @@ test(
     const good = { key: read('server.key'), cert: read('server.pem') };
     const srv = await peer(t, good),
       x = setup(t, { networkCA: path.join(certDir, 'ca.pem') });
-    const h = open(x, srv, 'echo', 'localhost', true);
+    const address = put(x, 100, `wss://localhost:${srv.port}/auth`);
+    const extra = put(x, 700, 'Authorization: Bearer test-only\r\nClient-Id: local\r\n' +
+      'Device-Id: test\r\nProtocol-Version: 1\r\n');
+    const h = x.n.aster_ws_connect_with_headers(100, address, 700, extra, 8000);
+    x.h.bytes(700, extra).fill(0);
     await ready(x, h);
+    assert.equal(srv.log.verified, true);
     const len = put(x, 1000, 'tls-echo');
     assert.equal(x.n.aster_ws_send(h, 1, 1000, len), 0);
     await drain(x, h, 1, Buffer.from('tls-echo'));

@@ -7,7 +7,7 @@ const test = require('node:test'),
 const { spawnSync } = require('node:child_process');
 const { Replay, validateReplay } = require('../src/replay');
 const { MemoryFS } = require('../src/memory-fs');
-const { packageFixture } = require('./fixtures');
+const { packageFixture, serviceApi } = require('./fixtures');
 function scenario(extra = {}) {
   return { version: 1, frames: 5, step_ms: 16, seed: 42, events: [], ...extra };
 }
@@ -125,7 +125,7 @@ test('quota and optional-capability faults reach APP imports with correct errors
   t.after(() => h.stop());
   h.memory = new WebAssembly.Memory({ initial: 1 });
   h.heap = 4096;
-  const api = h.imports();
+  const api = serviceApi(h);
   const p = h.alloc(16),
     out = h.alloc(4),
     data = h.alloc(4);

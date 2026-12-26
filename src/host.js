@@ -8,16 +8,24 @@ const { Http } = require('./http');
 const { Mqtt } = require('./mqtt');
 const { Ws } = require('./ws');
 const { NetAbi } = require('./net');
+const { createServices } = require('./services');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { createCanvas, textFont, decodeImage, to565, from565, execGraphics } = require('./graphics');
 const { MemoryFS } = require('./memory-fs');
-const { validRelative } = require('./package');
+const { validRelative, checkManifest, checkWasmLifecycle } = require('./package');
 // Public ABI triple is the reviewed contract, single-sourced from the snapshot;
 // the packed form feeds aster_system_get_abi_version (0x00MMmmPP).
 const compat = require('./sdk-compat.json');
 const abiParts = String(compat.abi).split('.').map(Number);
 const abiPacked = ((abiParts[0] << 16) | (abiParts[1] << 8) | abiParts[2]) >>> 0;
+// JS exposes an i32 and an f32 global as the same Number. Let the engine
+// check the exact type and mutability via (import "m" "g" (global i32)).
+const eventSlotType = new WebAssembly.Module(Uint8Array.of(
+  0, 97, 115, 109, 1, 0, 0, 0,
+  2, 8, 1, 1, 109, 1, 103, 3, 0x7f, 0
+));
+const EVENT_BYTES = 56;
 const E = {
   INVALID: -1,
   MEMORY: -2,
@@ -30,9 +38,23 @@ const E = {
   HANDLE: -10,
   SPACE: -11,
   STATE: -12,
+  ABI: -13,
   AGAIN: -15,
-  DEVICE: -16
+  DEVICE: -16,
+  PIPE: -21
 };
+function operationFeature(name) {
+  if (name.startsWith('aster_gfx_') || name.startsWith('aster_surface_') ||
+      name === 'aster_display_get_info') return FEATURES.display;
+  if (name === 'aster_input_touch') return FEATURES.touch;
+  if (name === 'aster_input_keys_state') return FEATURES.keyboard;
+  if (name.startsWith('aster_cam_')) return FEATURES.camera;
+  if (name === 'aster_accel_read') return FEATURES.accelerometer;
+  if (name === 'aster_gyro_read') return FEATURES.gyroscope;
+  if (name.startsWith('aster_fs_') || name.startsWith('aster_kv_')) return FEATURES.filesystem;
+  if (name === 'aster_time_get') return FEATURES.rtc;
+  return null;
+}
 function storeReleaseNumber(version) {
   if (typeof version !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(version)) return -1;
   const [major, minor, patch = 0] = version.split('.').map(Number);
@@ -409,15 +431,10 @@ class Host {
       aster_gfx_accel_render_batch: () => E.UNSUPPORTED,
       aster_cli_exec: () => E.UNSUPPORTED,
       aster_system_has_feature: bit => (this.features.has(bit) ? 1 : 0),
-      aster_app_exit: code => {
-        this.exitCode = code;
-      },
       aster_app_set_framerate: fps => {
         this.fps = Math.min(fps >>> 0 || 30, 60);
         return 0;
       },
-      aster_time_now_ms: () => this.now() >>> 0,
-      aster_log: (level, p, n) => this.log(level, this.string(p, n)),
       aster_display_count: () => (this.features.has(0) ? 1 : 0),
       aster_display_get_info: (i, p, n) => {
         if (i) return -6;
@@ -649,11 +666,10 @@ class Host {
     };
     Object.assign(
       a,
-      this.storageImports(),
-      this.audioImports(),
-      this.wifiImports(),
-      this.netabi.imports(),
-      this.libcImports()
+      this.storageHandlers(),
+      this.audioHandlers(),
+      this.wifiHandlers(),
+      this.netabi.handlers()
     );
     a.aster_appmgr_count = () => {
       this.permission('appmgr');
@@ -713,31 +729,10 @@ class Host {
       list.splice(i, 1);
       return 0;
     };
-    this.apiNames = Object.keys(a).filter(x => x.startsWith('aster_'));
-    const wrapped = {};
-    for (const [name, fn] of Object.entries(a))
-      wrapped[name] = (...args) => {
+    const wrap = (name, fn) => {
+      const bit = operationFeature(name);
+      return (...args) => {
         this.metrics.abiCalls[name] = (this.metrics.abiCalls[name] || 0) + 1;
-        const bit =
-          name.startsWith('aster_gfx_') ||
-          name.startsWith('aster_surface_') ||
-          name === 'aster_display_get_info'
-            ? 0
-            : name === 'aster_input_touch'
-              ? 1
-              : name === 'aster_input_keys_state'
-                ? 3
-                : name.startsWith('aster_cam_')
-                  ? 4
-                  : name === 'aster_accel_read'
-                    ? 9
-                    : name === 'aster_gyro_read'
-                      ? 10
-                      : name.startsWith('aster_fs_') || name.startsWith('aster_kv_')
-                        ? 11
-                        : name === 'aster_time_get'
-                          ? 12
-                          : null;
         if (bit !== null && !this.features.has(bit)) return -16;
         try {
           return fn(...args);
@@ -748,7 +743,13 @@ class Host {
           return errno(e);
         }
       };
-    return wrapped;
+    };
+    const env = Object.create(null);
+    for (const [name, fn] of Object.entries(this.libcImports())) env[name] = wrap(name, fn);
+    for (const [name, fn] of Object.entries(a)) a[name] = wrap(name, fn);
+    const services = createServices(this, a, E);
+    this.apiNames = Object.keys(services);
+    return Object.assign(env, services);
   }
   imuRead(p, n, info) {
     const size = info ? 16 : 48;
@@ -862,10 +863,12 @@ class Host {
     vfs.writeFileSync(receipt, bytes);
   }
   start() {
+    checkManifest(this.manifest);
+    checkWasmLifecycle(this.pkg.wasm);
     const module = new WebAssembly.Module(this.pkg.wasm),
       imports = this.imports();
     for (const i of WebAssembly.Module.imports(module))
-      if (i.module !== 'env' || i.kind !== 'function' || !imports[i.name])
+      if (i.module !== 'env' || i.kind !== 'function' || !Object.hasOwn(imports, i.name))
         throw Error(`Unsupported import ${i.module}.${i.name}`);
     this.instance = new WebAssembly.Instance(module, { env: imports });
     this.memory = this.instance.exports.memory;
@@ -877,8 +880,20 @@ class Host {
     if (this.memory.buffer.byteLength > this.maxLinear)
       throw Error('APP initial memory exceeds the package maximum');
     this.heap = Math.ceil(Number(this.instance.exports.__heap_base.value) / 16) * 16;
-    this.eventPtr = this.alloc(56);
-    if (!this.eventPtr) throw Error('No event buffer memory');
+    const slot = this.instance.exports.__aster_event_slot;
+    if (slot === undefined) {
+      this.eventPtr = this.alloc(EVENT_BYTES);
+      if (!this.eventPtr) throw Error('No event buffer memory');
+    } else {
+      try {
+        new WebAssembly.Instance(eventSlotType, { m: { g: slot } });
+      } catch {
+        throw Error('Invalid __aster_event_slot type');
+      }
+      this.eventPtr = slot.value >>> 0;
+      if (!this.eventPtr || this.eventPtr % 8 || !this.range(this.eventPtr, EVENT_BYTES))
+        throw Error('Invalid __aster_event_slot address');
+    }
     const rc = this.call('aster_app_init');
     if (rc < 0) {
       this.stop();
@@ -1000,8 +1015,8 @@ class Host {
   event(type, payload = []) {
     if (this.exitCode !== null || this.paused) return;
     const p = this.eventPtr;
-    this.bytes(p, 56).fill(0);
-    this.u32(p, 56);
+    this.bytes(p, EVENT_BYTES).fill(0);
+    this.u32(p, EVENT_BYTES);
     this.u32(p + 4, 1);
     this.u32(p + 8, type);
     this.bytes(p + 16, 8).writeBigUInt64LE(BigInt(this.now()));
@@ -1010,6 +1025,7 @@ class Host {
   }
   tick() {
     if (this.paused || this.exitCode !== null) return;
+    this.pcm?.sync();
     for (const [id, t] of [...this.handles])
       if (t.kind === 'timer' && this.now() >= t.due) {
         if (t.repeat) t.due = this.now() + t.period;
@@ -1079,11 +1095,13 @@ class Host {
     if (pause) {
       this.gfxFrame = null;
       this.call('aster_app_pause');
+      this.pcm?.sync();
       this.paused = true;
       this.pauseAt = this.now();
     } else {
       const elapsed = this.now() - this.pauseAt;
       for (const t of this.handles.values()) if (t.kind === 'timer') t.due += elapsed;
+      this.pcm?.sync();
       this.paused = false;
       this.call('aster_app_resume');
     }
@@ -1103,6 +1121,7 @@ class Host {
       try {
         this.call('aster_app_destroy');
       } finally {
+        this.pcm?.close();
         this.capture = null;
         this.ws.stop();
         this.mqtt.stop();

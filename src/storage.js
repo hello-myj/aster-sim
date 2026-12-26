@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 module.exports = {
-  storageImports() {
+  storageHandlers() {
     const fs = this.storageFs;
     const assetEntries = rel => {
       const prefix = rel ? rel + '/' : '',

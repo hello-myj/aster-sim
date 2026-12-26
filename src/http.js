@@ -1,5 +1,5 @@
 'use strict';
-// ABI 3.9. Real Node HTTP/TLS; bounded public queue, no retained guest views.
+// Real Node HTTP/TLS; bounded public queue, no retained guest views.
 const http = require('node:http'),
   https = require('node:https'),
   dns = require('node:dns'),
@@ -492,21 +492,12 @@ class Http {
     if (data.length) data.copy(out);
     return data.length;
   }
-  imports() {
-    return {
-      aster_http_request: this.request.bind(this),
-      aster_http_status: this.status.bind(this),
-      aster_http_read: this.read.bind(this),
-      aster_http_header: this.header.bind(this),
-      aster_http_cancel: h => {
-        if (this.gate()) return this.gate();
-        const s = this.slots.get(h >>> 0);
-        if (!s) return -10;
-        this.finish(s, 8, -19);
-        return 0;
-      },
-      aster_http_close: h => this.gate() || this.close(this.slots.get(h >>> 0))
-    };
+  cancel(h) {
+    if (this.gate()) return this.gate();
+    const s = this.slots.get(h >>> 0);
+    if (!s) return -10;
+    this.finish(s, 8, -19);
+    return 0;
   }
 }
 module.exports = { Http };

@@ -24,7 +24,9 @@ const FEATURES = {
   websocket: 20,
   'audio-effects': 21,
   'audio-effects-memory': 22,
-  'media-player': 23
+  'media-player': 23,
+  'graphics-accel': 24,
+  cli: 25
 };
 function validateReplay(value) {
   const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;

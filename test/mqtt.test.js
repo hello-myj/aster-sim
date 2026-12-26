@@ -1,5 +1,5 @@
-const { legacy } = require('../src/net');
-('use strict');
+'use strict';
+const { netFixture } = require('./net-fixture');
 const test = require('node:test'),
   assert = require('node:assert/strict'),
   net = require('node:net'),
@@ -25,13 +25,12 @@ function setup(t, options = {}) {
     { network: true, ...options }
   );
   h.memory = new WebAssembly.Memory({ initial: 1 });
-  const a = h.imports();
   t.after(async () => {
     h.stop();
     await until(() => ![...live].some(s => h.mqtt.slots.has(s.id)));
     await delay();
   });
-  return { h, a, n: legacy(h) };
+  return { h, n: netFixture(h) };
 }
 async function broker(t, port = 0, tlsOptions = null) {
   let accepts = 0;

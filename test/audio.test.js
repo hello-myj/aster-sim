@@ -1,4 +1,5 @@
 'use strict';
+const { serviceApi } = require('./fixtures');
 require('../scripts/integration-inputs').requireIntegrationInputs();
 const test = require('node:test'),
   assert = require('node:assert/strict');
@@ -226,12 +227,14 @@ test(
   }
 );
 
-test('ABI 3.10 compressed stream capability is explicitly unavailable', () => {
+test('compressed stream capability is explicitly unavailable', () => {
   const h = new Host({ manifest: { id: 'test.stream', permissions: [] }, assets: new Map() });
   try {
-    const api = h.imports();
+    const api = serviceApi(h);
     assert.equal(api.aster_system_has_feature(18), 0);
-    for (const method of ['open', 'write', 'finish', 'status', 'close'])
+    for (const method of ['open', 'finish', 'close'])
+      assert.equal(api['aster_audio_stream_' + method](1), -16);
+    for (const method of ['write', 'status'])
       assert.equal(api['aster_audio_stream_' + method](1, 0, 1), -16);
   } finally {
     h.stop();
@@ -246,11 +249,11 @@ test('continuous microphone uses its sample clock, drains and reports overflow',
   const sample = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
   fs.writeFileSync(input, sample);
   let ms = 0;
-  const h = new Host({ manifest: { id: 'test.capture' }, assets: new Map() },
+  const h = new Host({ manifest: { id: 'test.capture', permissions: ['mic'] }, assets: new Map() },
                      { pcmInput: input, clock: () => ms });
   t.after(() => h.stop());
   h.memory = new WebAssembly.Memory({ initial: 2 });
-  const a = h.imports();
+  const a = serviceApi(h);
   const first = a.aster_audio_capture_open(32, 24);
   assert.ok(first > 0);
   assert.equal(h.u32(40), 44100);
@@ -332,7 +335,7 @@ test('versioned effect imports validate descriptors and retain phase during para
   try {
     h.memory = new WebAssembly.Memory({ initial: 1 });
     h.readVirtual = () => wav();
-    const a = h.imports();
+    const a = serviceApi(h);
     const id = a.aster_audio_effect_load(0, 0);
     assert.ok(id > 0);
     assert.equal(a.aster_system_has_feature(21), 1);

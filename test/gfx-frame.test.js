@@ -1,4 +1,5 @@
 'use strict';
+const { serviceApi } = require('./fixtures');
 const test = require('node:test'),
   assert = require('node:assert/strict');
 const { Host } = require('../src/host');
@@ -25,7 +26,7 @@ function fixture(flags = 0) {
   s.canvas.getContext('2d').fillRect(0, 0, 4, 4);
   host.syncOut(s);
   host.present(s);
-  const api = host.imports();
+  const api = serviceApi(host);
   function control(action, id = 0) {
     [24, 1, action, id, 0, 0].forEach((v, i) => host.u32(128 + i * 4, v));
     return api.aster_gfx_exec(h, 0, -1, 128, 24, MAGIC, 1, 0, 0);
@@ -184,7 +185,7 @@ test('P4 accepts 480 square private frames without increasing the portable limit
     );
     [24, 1, 1, 0, 0, 0].forEach((v, i) => host.u32(64 + i * 4, v));
     assert.equal(
-      host.imports().aster_gfx_exec(h, 0, 0xffffffff, 64, 24, MAGIC, 1, 0, 0),
+      serviceApi(host).aster_gfx_exec(h, 0, 0xffffffff, 64, 24, MAGIC, 1, 0, 0),
       soc === 'esp32p4' ? 0 : -1
     );
   }

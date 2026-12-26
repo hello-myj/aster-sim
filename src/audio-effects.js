@@ -82,7 +82,10 @@ class EffectVoice {
       }
     }
     integral += dt * this.pitch;
-    this.phase += (integral * this.info.rate) / (1000 * 65536);
+    this.advance((integral * this.info.rate) / (1000 * 65536));
+  }
+  advance(frames) {
+    this.phase += frames;
     if (this.phase >= this.end) {
       if (this.loop) {
         const start = this.start + this.fade;
@@ -105,6 +108,7 @@ class EffectVoice {
       return -1;
     Object.assign(this, {
       phase: 0,
+      stepError: 0,
       at: now,
       loop: !!(d.flags & 1),
       start: d.start,
@@ -158,6 +162,47 @@ class EffectVoice {
   suspend(paused, now) {
     this.sync(now);
     this.paused = paused;
+  }
+  sample(data, phase, channel, wrap) {
+    const { channels, offset, frames } = this.info;
+    const i = Math.floor(phase);
+    const j = i + 1 < (wrap ? this.end : frames) ? i + 1 : wrap ? this.start : i;
+    const p = offset + (channels === 1 ? 0 : channel * 2);
+    const a = data.readInt16LE(p + i * channels * 2);
+    const b = data.readInt16LE(p + j * channels * 2);
+    return a + Math.trunc((b - a) * (phase - i));
+  }
+  // During PCM playback the output clock advances the same voices that the
+  // usual wall-clock sync() drives. Keep Q16 pitch remainders across blocks.
+  mix(data, rate, pair) {
+    if (!this.playing || this.paused) return;
+    if (this.ramp) {
+      const r = this.ramp, total = rate * r.ms / 1000;
+      const count = Math.min(total, Math.round(r.elapsed * rate / 1000) + 1);
+      r.elapsed = count * 1000 / rate;
+      this.pitch = r.pitch0 + Math.trunc((r.pitch1 - r.pitch0) * count / total);
+      this.gain = r.gain0 + Math.trunc((r.gain1 - r.gain0) * count / total);
+      if (count === total) {
+        this.ramp = null;
+        if (this.stopping) {
+          this.stopping = this.playing = false;
+          return;
+        }
+      }
+    }
+    const delta = this.phase - (this.end - this.fade);
+    for (let c = 0; c < 2; c++) {
+      let value = this.sample(data, this.phase, c, this.loop);
+      if (this.loop && this.fade && delta >= 0) {
+        const weight = Math.floor(delta * 65536 / this.fade);
+        const head = this.sample(data, this.start + delta, c, false);
+        value += Math.trunc((head - value) * weight / 65536);
+      }
+      pair[c] += Math.trunc(value * this.gain / 65536);
+    }
+    const step = this.info.rate * this.pitch + this.stepError;
+    this.stepError = step % rate;
+    this.advance(Math.floor(step / rate) / 65536);
   }
 }
 module.exports = { wavEffect, EffectVoice };

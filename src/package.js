@@ -24,16 +24,26 @@ function validRelative(p) {
       )
   );
 }
-const supported = require('./sdk-compat.json').abi.split('.').map(Number);
+function parseAbi(value) {
+  if (typeof value !== 'string' || !/^[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}$/.test(value))
+    throw Error('Invalid ABI');
+  const [major, minor, patch = 0] = value.split('.').map(Number);
+  if (Math.max(major, minor, patch) > 255) throw Error('Invalid ABI');
+  return (major << 16) | (minor << 8) | patch;
+}
+const { abi: supported, permissions } = require('./sdk-compat.json');
+const device = parseAbi(supported);
 function checkManifest(m) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(m.id) || m.id.includes('..'))
+  if (typeof m?.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(m.id) || m.id.includes('..'))
     throw Error('Invalid APP ID');
-  const minimum = m.abi?.min ?? m.abi?.target ?? supported.join('.');
-  if (typeof minimum !== 'string' || !/^\d+\.\d+(?:\.\d+)?$/.test(minimum))
-    throw Error('Invalid minimum ABI');
-  const [major, minor, patch = 0] = minimum.split('.').map(Number);
-  if (major !== supported[0] || minor > supported[1] || (minor === supported[1] && patch > supported[2]))
-    throw Error(`Requires unsupported ABI; host is ${supported.join('.')}`);
+  const minimum = parseAbi(m.abi?.min), target = parseAbi(m.abi?.target);
+  if ((minimum >> 16) !== (device >> 16) || (target >> 16) !== (device >> 16) ||
+      minimum > target || minimum > device)
+    throw Error('Requires unsupported ABI; host is ' + supported);
+  if (m.permissions !== undefined && (!Array.isArray(m.permissions) ||
+      m.permissions.some(key => typeof key !== 'string' || !Object.hasOwn(permissions, key)) ||
+      new Set(m.permissions).size !== m.permissions.length))
+    throw Error('Invalid permissions');
   // These limits match the fixed-width fields in the firmware package manifest.
   const idLists = [
     ['supported_boards', 39],
@@ -52,6 +62,45 @@ function checkManifest(m) {
   if (m.orientation && !['portrait', 'landscape'].includes(m.orientation))
     throw Error('Invalid orientation');
   return m;
+}
+
+// Inspect only section boundaries and function export names. The desktop
+// catalog can check many packages without compiling every installed APP.
+function checkWasmLifecycle(wasm) {
+  const bytes = Buffer.isBuffer(wasm) ? wasm : Buffer.from(wasm);
+  if (bytes.length < 8 || bytes.readUInt32LE() !== 0x6d736100 || bytes.readUInt32LE(4) !== 1)
+    throw Error('No portable WASM payload');
+  let pos = 8;
+  function uleb(end) {
+    let value = 0;
+    for (let shift = 0; shift <= 28; shift += 7) {
+      if (pos >= end) throw Error('Truncated WASM section');
+      const byte = bytes[pos++];
+      if (shift === 28 && byte > 15) throw Error('Invalid WASM length');
+      value += (byte & 127) * 2 ** shift;
+      if (!(byte & 128)) return value;
+    }
+  }
+  while (pos < bytes.length) {
+    const id = bytes[pos++], size = uleb(bytes.length), end = pos + size;
+    if (end > bytes.length) throw Error('Truncated WASM section');
+    if (id === 8) throw Error('Unsupported WASM start section');
+    if (id === 7) {
+      const count = uleb(end);
+      for (let i = 0; i < count; i++) {
+        const length = uleb(end);
+        if (pos + length >= end) throw Error('Truncated WASM export');
+        const name = bytes.toString('utf8', pos, pos + length);
+        pos += length;
+        const kind = bytes[pos++];
+        uleb(end); // export index
+        if (kind === 0 && (name === '__post_instantiate' || name === '__wasm_call_ctors'))
+          throw Error('Unsupported implicit WASM initializer: ' + name);
+      }
+      if (pos !== end) throw Error('Invalid WASM export section');
+    }
+    pos = end;
+  }
 }
 function loadPackage(file, options = {}) {
   file = path.resolve(file);
@@ -77,7 +126,7 @@ function decodePackage(b, file = 'download.ast', options = {}) {
       : {
           id: 'local.wasm',
           name: path.basename(file),
-          abi: { min: supported.join('.') },
+          abi: { min: supported, target: supported },
           permissions: []
         };
     wasm = b;
@@ -147,8 +196,7 @@ function decodePackage(b, file = 'download.ast', options = {}) {
       throw Error('WASM hash mismatch');
   }
   checkManifest(manifest);
-  if (wasm.length < 8 || !wasm.subarray(0, 4).equals(Buffer.from([0, 97, 115, 109])))
-    throw Error('No portable WASM payload');
+  checkWasmLifecycle(wasm);
   return { file, manifest, wasm, assets, hasAot };
 }
-module.exports = { loadPackage, decodePackage, checkManifest, validRelative };
+module.exports = { loadPackage, decodePackage, checkManifest, checkWasmLifecycle, validRelative };

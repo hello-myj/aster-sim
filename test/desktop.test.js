@@ -6,7 +6,7 @@ const test = require('node:test'),
   os = require('node:os');
 const { DesktopCatalog } = require('../src/desktop-catalog'),
   { Host } = require('../src/host'),
-  { packageFixture } = require('./fixtures');
+  { packageFixture, serviceApi } = require('./fixtures');
 test('desktop registry persists code/resources and rejects a broken update before switching', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aster-desktop-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -88,7 +88,7 @@ test('hardware profiles report requested identity and accept five independent to
   h.eventPtr = 128;
   h.call = () => 0;
   t.after(() => h.stop());
-  const api = h.imports();
+  const api = serviceApi(h);
   h.bytes(512, 128).fill(0);
   h.u32(512, 128);
   h.u32(516, 1);

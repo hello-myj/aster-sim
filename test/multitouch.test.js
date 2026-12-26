@@ -1,4 +1,5 @@
 'use strict';
+const { serviceApi } = require('./fixtures');
 const test = require('node:test'),
   assert = require('node:assert/strict');
 const { Host } = require('../src/host');
@@ -18,7 +19,7 @@ function host(t) {
     return 0;
   };
   t.after(() => h.stop());
-  return { h, api: h.imports(), events, hooks };
+  return { h, api: serviceApi(h), events, hooks };
 }
 test('two touches preserve slots and release independently, with a bounded 12-byte snapshot', t => {
   const { h, api, events } = host(t),

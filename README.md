@@ -4,16 +4,33 @@
 
 ## 启动系统
 
-使用已发布的 Windows x64 SDK 时，`aster sim --profile osptek-p4 --app 项目目录` 会下载配套模拟器并打开已构建的项目。[模拟器 1.2.0](https://github.com/hello-myj/aster-sim/releases/tag/sim-v1.2.0) 配套 SDK 4.7.0，支持 ABI 4.7。要运行源码版，先按 [桌面构建说明](desktop/README.md) 准备原生核心和依赖，再从仓库运行：
+当前源码只运行 ABI 5.0 的应用。请先用配套 SDK 重新构建旧项目。WASM 通过六个功能域调用 Aster 服务，原有的 libc 导入仍可使用。已发布的 [模拟器 1.2.0](https://github.com/hello-myj/aster-sim/releases/tag/sim-v1.2.0) 使用旧版 ABI，无法运行这些应用。
+
+应用清单须同时声明 `abi.min` 和 `abi.target`，例如 `{"min":"5.0","target":"5.0.0"}`。两者须与模拟器同主版本，最低版本不能高于目标版本或模拟器版本。加载器在实例化前拒绝 WASM `start` 节和隐式初始化函数导出 `__post_instantiate`、`__wasm_call_ctors`。
+
+若 SDK 导出 `__aster_event_slot`，模拟器直接使用该只读 i32 全局量指向的 56 字节事件槽，地址须非零、按 8 字节对齐且位于线性内存内。没有该导出时，宿主为所有事件分配一块共用缓冲区。
+
+每个域使用同一调用签名，首个参数指定服务、版本和操作编号。把请求发到错误的域会返回 `ASTER_ENOTSUP`。系统时钟直接返回毫秒数，五个参数寄存器都应填零。
+
+| WASM 导入 | 服务 |
+| --- | --- |
+| `env.aster_sys_call` | 核心、系统、应用管理、时钟和定时器 |
+| `env.aster_storage_call` | 文件系统和键值存储 |
+| `env.aster_hw_call` | 传感器、相机、按键和触摸 |
+| `env.aster_gfx_call` | 显示、绘图、图像和图形加速 |
+| `env.aster_media_call` | PCM、音频和播放器 |
+| `env.aster_net_call` | 网络和 Wi-Fi |
+
+按 [桌面构建说明](desktop/README.md) 准备原生核心和依赖，再从仓库运行：
 
 ```powershell
 .\aster-desktop.cmd --profile osptek-p4
 .\aster-desktop.cmd --profile lckfb-s3 --app 路径/应用.ast --resources 路径/resources
 ```
 
-桌面提供鱼鹰光电 P4C5（480×480）、立创实战派（240×320）和自定义尺寸。源码的 APP 契约是 ABI 4.7。运行录音 APP 时，CLI 的 `--pcm-input` 可提供 44.1 kHz、双声道 S16LE 测试音频，连续采集会按模拟采样时钟循环读取。板型与必需能力在启动时检查。系统播放器后端和经典蓝牙链路需在实机验证；更改模拟分辨率只会改变布局。
+桌面提供鱼鹰光电 P4C5（480×480）、立创实战派（240×320）和自定义尺寸。运行录音 APP 时，CLI 的 `--pcm-input` 可提供 44.1 kHz、双声道 S16LE 测试音频，连续采集会按模拟采样时钟循环读取。板型与必需能力在启动时检查。系统播放器后端和经典蓝牙链路需在实机验证；更改模拟分辨率只会改变布局。
 
-图形加速和设备 APP CLI 导入可链接，调用返回 `ASTER_ENOTSUP`。用 [3D 基准测试](https://github.com/hello-myj/aster-apps/tree/main/GraphicsBench) 检查软件绘制、场景与分辨率切换，设备加速性能在真机测量。
+图形加速、设备 APP CLI 和系统播放器调用返回 `ASTER_ENOTSUP`。P4C5 配置提供 [PCM 离线设备模型](docs/continuous-audio.md)，可以检查队列、重采样和音效混合后的实际样本，PCM 主流暂未接入桌面声卡和录屏。用 [3D 基准测试](https://github.com/hello-myj/aster-apps/tree/main/GraphicsBench) 检查软件绘制、场景与分辨率切换，设备加速性能在真机测量。
 
 游戏音效与录屏音轨见[音频说明](docs/continuous-audio.md)。固定输入复测可用[命令行回放](docs/replay.md)。
 
@@ -42,6 +59,7 @@ npm run check-sdk -- <SDK目录>
 - `ASTER_SIM_BREAKOUT_AST`
 - `ASTER_SIM_SCENE_SETTINGS_AST`
 - `ASTER_SIM_SCENE_SPRITES_AST`
+- `ASTER_SIM_SERVICE_DIR` 指向 SDK 的 `build/services/dist/riscv`，运行 core、deny、mono、stereo 四个探针。
 
 `ASTER_SIM_REQUIRE_PACKAGES=1` 时，缺包会失败。
 

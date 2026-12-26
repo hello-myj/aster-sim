@@ -7,7 +7,7 @@ const os = require('node:os');
 const { Host } = require('../src/host');
 const { loadPackage, validRelative } = require('../src/package');
 const { parse } = require('../src/cli');
-const { wasmFixture, packageFixture } = require('./fixtures');
+const { wasmFixture, packageFixture, serviceApi } = require('./fixtures');
 function setup(t, permissions = ['fs', 'kv', 'sd', 'wifi', 'appmgr']) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'aster-sim-test-'));
   const pkg = {
@@ -21,7 +21,7 @@ function setup(t, permissions = ['fs', 'kv', 'sd', 'wifi', 'appmgr']) {
     h.stop();
     fs.rmSync(state, { recursive: true, force: true });
   });
-  const api = h.imports();
+  const api = serviceApi(h);
   const str = text => {
     const b = Buffer.from(text);
     const p = h.alloc(b.length + 1);
@@ -55,23 +55,17 @@ test('ASTP truncation, malicious paths and ABI mismatch fail before instantiatio
     corrupt = path.join(root, 'bad.ast');
   fs.writeFileSync(corrupt, original);
   const pkg = loadPackage(corrupt);
-  assert.equal(pkg.manifest.abi.min, '4.0');
+  assert.equal(pkg.manifest.abi.min, '5.0');
   assert.equal(pkg.hasAot, false);
   fs.writeFileSync(corrupt, original.subarray(0, original.length - 100));
   assert.throws(() => loadPackage(corrupt), /bounds/);
   const bad = Buffer.from(original);
   const mo = bad.readUInt32LE(12),
     ml = bad.readUInt32LE(16);
-  const text = bad.toString('utf8', mo, mo + ml).replace('"4.0"', '"9.0"');
+  const text = bad.toString('utf8', mo, mo + ml).replace('"5.0"', '"4.7"');
   bad.write(text, mo);
   fs.writeFileSync(corrupt, bad);
   assert.throws(() => loadPackage(corrupt), /ABI/);
-});
-test('all public ABI 3.7 aster imports have an explicit handler', t => {
-  const { api } = setup(t),
-    names = require('./abi-3.7-imports.json');
-  assert.equal(names.length, 72);
-  for (const name of names) assert.equal(typeof api[name], 'function', name);
 });
 test('memory bounds and struct version checks reject corrupt APP pointers', t => {
   const { h, api, st } = setup(t);
@@ -144,6 +138,8 @@ test('normal RGB565 surface preserves acquired pixels, flush clipping and destru
   assert.equal(api.aster_surface_present(surface), 0);
   assert.equal(h.screen.getContext('2d').getImageData(0, 0, 1, 1).data[0], 255);
   assert.equal(api.aster_surface_flush(surface, ptr, 3, 3, 2, 2, 2), -1);
+  assert.equal(api.aster_surface_flush(surface, ptr, 3, 3, 1, 1, 1), 0);
+  assert.equal(h.screen.getContext('2d').getImageData(3, 3, 1, 1).data[0], 255);
   assert.equal(api.aster_surface_destroy(surface), 0);
   assert.equal(api.aster_surface_present(surface), -10);
 });
@@ -176,6 +172,11 @@ test('images decode to RGB565 and virtual camera/audio report explicit unavailab
   h.u32(args + 12, 64);
   h.u32(args + 16, 4);
   h.u32(args + 20, 4);
+  const bitmapOut = h.alloc(12);
+  assert.equal(api.aster_gfx_bmp_load(...str('/assets/red.png'), 4, 4, bitmapOut,
+    bitmapOut + 4, bitmapOut + 8), 0);
+  assert.deepEqual([h.u32(bitmapOut + 4), h.u32(bitmapOut + 8)], [4, 2]);
+  assert.equal(api.aster_gfx_bmp_free(h.u32(bitmapOut)), 0);
   assert.equal(api.aster_img_probe(...str('/assets/red.png'), info, 88), 0);
   assert.equal(h.u32(info + 12), 8);
   assert.equal(api.aster_img_render(...str('/assets/red.png'), args, 40), 0);
@@ -183,6 +184,11 @@ test('images decode to RGB565 and virtual camera/audio report explicit unavailab
   assert.equal(h.u32(args + 28), 2);
   assert.equal(h.bytes(out, 2).readUInt16LE(), 0xf800);
   assert.equal(api.aster_cam_info(out, out + 4), -16);
+  assert.equal(api.aster_audio_record(out, 4), -4);
+  assert.equal(api.aster_cam_read(out, 4), -4);
+  h.permissions.add('mic');
+  h.permissions.add('camera');
+  assert.equal(api.aster_cam_read(out, 4), -16);
   assert.equal(api.aster_audio_record(out, 4), -16);
   assert.equal(api.aster_audio_set_volume(101), -1);
   assert.equal(api.aster_audio_set_volume(45), 0);
@@ -232,6 +238,7 @@ test('WAV background, pause/resume/seek, effects and PCM recording fixtures', t 
   assert.equal(api.aster_audio_effect_unload(effect), 0);
   assert.equal(api.aster_audio_stop(), 0);
   h.pcmInput = Buffer.from([1, 2, 3, 4]);
+  h.permissions.add('mic');
   const out = h.alloc(4);
   assert.equal(api.aster_audio_record(out, 4), 4);
   assert.equal(h.bytes(out, 4).toString('hex'), '01020304');
@@ -253,7 +260,7 @@ test('appmgr catalogs, switches and only virtually removes other APPs', t => {
 });
 test('WASM lifecycle dispatches frame, input, timers and pause without bundled APPs', async t => {
   const h = new Host({
-    manifest: { id: 'test.lifecycle', permissions: [] },
+    manifest: { id: 'test.lifecycle', abi: { min: '5.0', target: '5.0' }, permissions: [] },
     wasm: wasmFixture(),
     assets: new Map()
   }).start();

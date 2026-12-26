@@ -1,4 +1,5 @@
 'use strict';
+const { serviceApi } = require('./fixtures');
 require('../scripts/integration-inputs').requireIntegrationInputs();
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,7 +14,7 @@ function setup(memoryStorage, id = 'memory.app') {
   );
   h.memory = new WebAssembly.Memory({ initial: 4 });
   h.heap = 16384;
-  const api = h.imports(),
+  const api = serviceApi(h),
     out = h.alloc(4),
     dst = h.alloc(32);
   const str = s => {

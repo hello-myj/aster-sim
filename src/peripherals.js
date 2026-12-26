@@ -80,7 +80,7 @@ module.exports = {
       if (h.kind === 'effect') h.voice.suspend(paused, this.now());
     this.send({ type: 'audio', op: 'effect-suspend', paused });
   },
-  audioImports() {
+  audioHandlers() {
     const enabled = () => this.features.has(6);
     const availableBytes = cap => Math.floor((this.now() - cap.started) * 44100 / 1000) * 4;
     const updateCapture = cap => {
@@ -94,7 +94,7 @@ module.exports = {
     const control = op => {
       if (!enabled()) return -16;
       const a = this.audio;
-      if (!a.state && this.effectsActive()) {
+      if (!this.pcm && !a.state && this.effectsActive()) {
         a.state = 1;
         a.total = a.bytes = a.position = 0;
         a.started = this.now();
@@ -123,7 +123,7 @@ module.exports = {
       aster_audio_capture_open: (p, n) => {
         if (!this.features.has(5)) return -16;
         if (!p || n < 24 || !this.range(p, 24)) return -1;
-        if (this.capture || this.audio.state) return -5;
+        if (this.pcm || this.capture || this.audio.state) return -5;
         if (!this.pcmInput?.length || this.pcmInput.length % 4) return -7;
         const handle = this.nextHandle++;
         this.capture = { handle, started: this.now(), offset: 0, end: null, error: 0 };
@@ -159,7 +159,7 @@ module.exports = {
         this.capture = null;
         return 0;
       },
-      // Optional ABI 3.10 capability is absent: no fake whole-file streaming.
+      // Optional audio-stream capability is absent: no fake whole-file streaming.
       aster_audio_stream_open: () => -16,
       aster_audio_stream_write: () => -16,
       aster_audio_stream_finish: () => -16,
@@ -181,7 +181,7 @@ module.exports = {
       aster_audio_get_volume: () => (enabled() ? this.volume : -16),
       aster_audio_start_file: (p, n) => {
         if (!enabled()) return -16;
-        if (this.capture) return -5;
+        if (this.pcm || this.capture) return -5;
         const data = this.readVirtual(p, n),
           info = wavInfo(data);
         if (!info.wav && !(data[0] === 0xff || data.toString('ascii', 0, 3) === 'ID3')) return -3;
@@ -222,7 +222,7 @@ module.exports = {
         const ms = this.audioPosition(),
           a = this.audio;
         [
-          a.state || (this.effectsActive() ? 1 : 0),
+          a.state || (!this.pcm && this.effectsActive() ? 1 : 0),
           a.bytes,
           a.total ? Math.floor((a.bytes * ms) / a.total) : 0,
           this.volume,
@@ -258,6 +258,7 @@ module.exports = {
       },
       aster_audio_effect_play: h => {
         if (!enabled()) return -16;
+        if (this.pcm && !this.pcm.playing) return -5;
         if (this.audio.state === 2) return -12;
         this.get(h, 'effect').voice.play(
           { flags: 0, start: 0, end: 0, fade: 0, pitch: 65536, gain: 65536, ms: 0 },
@@ -272,6 +273,7 @@ module.exports = {
         const b = this.bytes(p, n),
           u = i => b.readUInt32LE(i * 4);
         if (u(0) !== n || u(1) !== 1) return -1;
+        if (this.pcm && !this.pcm.playing) return -5;
         if (this.audio.state === 2) return -12;
         const d = {
           flags: u(2),
@@ -312,7 +314,7 @@ module.exports = {
         return 0;
       },
       aster_audio_record: (p, n) => {
-        if (this.capture) return -5;
+        if (this.pcm || this.capture) return -5;
         if (!this.pcmInput) return -16;
         if (n > this.pcmInput.length) return -11;
         this.bytes(p, n).set(this.pcmInput.subarray(0, n));
@@ -320,7 +322,7 @@ module.exports = {
       }
     };
   },
-  wifiImports() {
+  wifiHandlers() {
     const allowed = () => {
       this.permission('wifi');
       return this.features.has(7);

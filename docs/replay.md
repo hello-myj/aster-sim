@@ -1,6 +1,6 @@
 # 回放
 
-用固定时钟、种子和输入运行一个包，并写出诊断。源码宿主的 ABI 和已知能力位见 [sdk-compat.json](../src/sdk-compat.json)；当前是 4.5.0。回放执行 WASM，不连接真实网络。
+用固定时钟、种子和输入运行一个包，并写出诊断。源码宿主使用 [ABI 5.0.0](../src/sdk-compat.json)。[能力位列表](../src/replay.js) 用于指定回放中缺失的设备功能。回放执行 WASM，不连接真实网络。
 
 ```bash
 node src/cli.js <应用>.ast --replay scenario.json --diagnostics report.json --screenshot final.png

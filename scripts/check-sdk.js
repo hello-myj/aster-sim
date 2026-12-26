@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const snapshot = require('../src/sdk-compat.json');
 const { Host } = require('../src/host');
+const { FEATURES } = require('../src/replay');
 function checkSdk(root) {
   const read = file => JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
   const lock = read('contract/lock.json'),
@@ -29,7 +30,12 @@ function checkSdk(root) {
   );
   for (const [name, expected] of Object.entries(lock.sha256)) {
     const bytes = fs.readFileSync(path.join(root, name));
-    const candidates = [bytes, Buffer.from(bytes.toString('utf8').replace(/\r?\n/g, '\r\n'))];
+    const text = bytes.toString('utf8');
+    const candidates = [
+      bytes,
+      Buffer.from(text.replace(/\r?\n/g, '\r\n')),
+      Buffer.from(text.replace(/\r\n/g, '\n'))
+    ];
     assert.ok(
       candidates.some(data => crypto.createHash('sha256').update(data).digest('hex') === expected),
       `SDK contract lock mismatch: ${name}`
@@ -53,12 +59,19 @@ function checkSdk(root) {
     [...snapshot.imports].sort(),
     'SDK import contract changed'
   );
+  assert.deepEqual(api.feature_bits, FEATURES, 'SDK feature bits changed');
+  assert.deepEqual(api.domains, snapshot.domains, 'SDK service domains changed');
+  assert.deepEqual(api.permissions, snapshot.permissions, 'SDK permission bits changed');
+  const domains = Object.keys(snapshot.domains).sort();
+  const signatures = Object.fromEntries(domains.map(name => [name, '(iiiiii)i']));
+  assert.deepEqual(api.signatures, signatures, 'SDK service signatures changed');
+  assert.deepEqual(api.operations, snapshot.operations, 'SDK service routes or arguments changed');
   const host = new Host({ manifest: { id: 'test.sdkcompat', permissions: [] }, assets: new Map() });
   try {
-    const handlers = host.imports();
-    for (const name of api.imports.env.filter(name => name.startsWith('aster_'))) {
-      assert.equal(typeof handlers[name], 'function', `Missing APP API implementation: ${name}`);
-    }
+    const env = host.imports();
+    assert.deepEqual(api.imports.env.filter(n => n.startsWith('aster_')).sort(), domains);
+    assert.deepEqual(Object.keys(env).filter(n => n.startsWith('aster_')).sort(), domains);
+    for (const name of domains) assert.equal(env[name].length, 6, name);
   } finally {
     host.stop();
   }
@@ -80,7 +93,8 @@ function checkSdk(root) {
   }
   return {
     abi: snapshot.abi,
-    publicImports: api.imports.env.filter(name => name.startsWith('aster_')).length,
+    publicImports: domains.length,
+    serviceOperations: Object.keys(api.operations).length,
     platforms
   };
 }

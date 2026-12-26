@@ -1,5 +1,5 @@
 'use strict';
-// ABI 3.11. MQTT 3.1.1 with bounded queues, shared admission and real sockets.
+// MQTT 3.1.1 with bounded queues, shared admission and real sockets.
 const net = require('node:net'),
   tls = require('node:tls'),
   dns = require('node:dns');
@@ -516,19 +516,6 @@ class Mqtt {
   stop() {
     for (const s of [...this.slots.values()]) this.close(s);
     this.host = null;
-  }
-  imports() {
-    return {
-      aster_mqtt_connect: this.connect.bind(this),
-      aster_mqtt_status: this.status.bind(this),
-      aster_mqtt_publish: this.publish.bind(this),
-      aster_mqtt_subscribe: this.subscribe.bind(this),
-      aster_mqtt_unsubscribe: (h, p, n) => this.subscribe(h, p, n, 0, true),
-      aster_mqtt_operation: this.operation.bind(this),
-      aster_mqtt_recv: this.recv.bind(this),
-      aster_mqtt_cancel: this.cancel.bind(this),
-      aster_mqtt_close: h => this.gate() || this.close(this.slots.get(h >>> 0))
-    };
   }
 }
 module.exports = { Mqtt };

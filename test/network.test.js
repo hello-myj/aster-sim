@@ -1,5 +1,5 @@
-const { legacy } = require('../src/net');
-('use strict');
+'use strict';
+const { netFixture } = require('./net-fixture');
 const test = require('node:test'),
   assert = require('node:assert/strict'),
   net = require('node:net'),
@@ -19,13 +19,11 @@ function setup(t, permissions = ['net'], network = true) {
   const h = new Host({ manifest: { id: 'test.net', permissions }, assets: new Map() }, { network });
   h.memory = new WebAssembly.Memory({ initial: 1 });
   h.heap = 4096;
-  const api = h.imports();
   t.after(() => h.stop());
   h.bytes(100, 9).write('127.0.0.1');
-  const n = legacy(h);
+  const n = netFixture(h);
   return {
     h,
-    api,
     n,
     status: id => {
       assert.equal(n.aster_network_status(id, 500, 56), 0);
@@ -34,7 +32,7 @@ function setup(t, permissions = ['net'], network = true) {
   };
 }
 test('real UDP, bounds, atomic datagrams, quota, foreign handles and stop cleanup', async t => {
-  const { h, api, n, status } = setup(t),
+  const { h, n, status } = setup(t),
     b = setup(t);
   assert.equal(n.aster_network_open(2, 0, 0, 1, 0), -1);
   assert.equal(n.aster_network_open(1, 100, -1, 80, 10), -1);
@@ -89,7 +87,7 @@ test('TCP buffered EOF, byte counts and stable errors', async t => {
   server.listen(0, '127.0.0.1');
   await new Promise(r => server.once('listening', r));
   t.after(() => server.close());
-  const { h, api, n, status } = setup(t);
+  const { h, n, status } = setup(t);
   const id = n.aster_network_open(1, 100, 9, server.address().port, 2000);
   await until(() => status(id) === 4);
   h.bytes(200, 5).write('hello');
@@ -119,7 +117,7 @@ test('TCP buffered EOF, byte counts and stable errors', async t => {
   await delay();
 });
 test('UDP oversized/full queue, short retry and lifecycle', async t => {
-  const { h, api, n, status } = setup(t);
+  const { h, n, status } = setup(t);
   let id = n.aster_network_open(2, 0, 0, 0, 0);
   await until(() => status(id) === 4);
   const port = h.u32(536),
@@ -150,7 +148,7 @@ test('UDP oversized/full queue, short retry and lifecycle', async t => {
   }
 });
 test('read-only interface info validates before writing and does not take a connection slot', async t => {
-  const { h, api, n } = setup(t);
+  const { h, n } = setup(t);
   assert.equal(n.aster_network_get_info(0, 44), -1);
   assert.equal(n.aster_network_get_info(500, 43), -1);
   assert.equal(n.aster_network_get_info(65530, 44), -1);
@@ -188,7 +186,7 @@ test('retired DNS callbacks cannot connect a closed session; quota stays bounded
   t.mock.method(dns.Resolver.prototype, 'cancel', () =>
     queueMicrotask(() => late(Object.assign(Error('cancelled'), { code: 'ECANCELLED' })))
   );
-  const { h, api, n, status } = setup(t);
+  const { h, n, status } = setup(t);
   h.bytes(100, 12).write('pending.test');
   const old = n.aster_network_open(1, 100, 12, 9, 2000);
   assert.equal(status(old), 2);

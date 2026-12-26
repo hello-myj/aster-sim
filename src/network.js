@@ -1,5 +1,5 @@
 'use strict';
-// ABI 3.8. Only copied bytes and numeric endpoint IDs outlive an import call.
+// Only copied bytes and numeric endpoint IDs outlive an import call.
 const net = require('node:net'),
   dns = require('node:dns'),
   dgram = require('node:dgram');
@@ -397,17 +397,6 @@ class Network {
     this.fail(s, -19);
     s.phase = s.state === 7 ? 6 : s.phase;
     return 0;
-  }
-  imports() {
-    return {
-      aster_network_get_info: this.info.bind(this),
-      aster_network_open: this.open.bind(this),
-      aster_network_send: this.send.bind(this),
-      aster_network_recv: this.recv.bind(this),
-      aster_network_status: this.status.bind(this),
-      aster_network_cancel: this.cancel.bind(this),
-      aster_network_close: h => this.gate() || this.close(this.slots.get(h >>> 0))
-    };
   }
 }
 module.exports = { Network };

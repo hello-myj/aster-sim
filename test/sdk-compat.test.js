@@ -1,4 +1,5 @@
 'use strict';
+const { serviceApi } = require('./fixtures');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -31,19 +32,19 @@ test('SDK compatibility check rejects same-ABI public structure changes', t => {
   );
   assert.throws(() => checkSdk(root), /public contract changed/);
 });
-test('ABI 4.5 keeps optional player calls linkable without advertising a backend', t => {
+test('ABI 5 routes optional player operations without advertising a backend', t => {
   const { Host } = require('../src/host');
   const { checkManifest } = require('../src/package');
-  const manifest = { id: 'test.optional', abi: { min: '4.5.0' }, permissions: [] };
+  const manifest = { id: 'test.optional', abi: { min: '5.0.0', target: '5.0.0' }, permissions: [] };
   checkManifest(manifest);
-  assert.throws(() => checkManifest({ ...manifest, abi: { min: '4.7.1' } }), /unsupported ABI/);
+  assert.throws(() => checkManifest({ ...manifest, abi: { min: '5.0.1', target: '5.0.1' } }), /unsupported ABI/);
   assert.throws(() => checkManifest({ ...manifest, supported_boards: 'test' }), /supported_boards/);
   assert.throws(() => checkManifest({ ...manifest, requires: 'display' }), /Invalid requires/);
   assert.throws(() => checkManifest({ ...manifest, requires: Array(9).fill('touch') }), /Invalid requires/);
   checkManifest({ ...manifest, requires: ['future-feature'] });
   const host = new Host({ manifest, assets: new Map() });
   t.after(() => host.stop());
-  const api = host.imports();
+  const api = serviceApi(host);
   assert.equal(api.aster_system_has_feature(23), 0);
   assert.equal(api.aster_system_has_feature(24), 0);
   assert.equal(api.aster_system_has_feature(25), 0);
@@ -100,7 +101,7 @@ test('linear memory follows the package maximum, not a board profile', t => {
   assert.equal(capped.alloc(262145), 0);
   const over = new Host(
     {
-      manifest: { id: 'test.memlimit', permissions: [], memory: { max: 131072 } },
+      manifest: { id: 'test.memlimit', abi: { min: '5.0', target: '5.0' }, permissions: [], memory: { max: 131072 } },
       assets: new Map(),
       wasm: wasmWithMemory(3, 127)
     },
@@ -110,7 +111,7 @@ test('linear memory follows the package maximum, not a board profile', t => {
   assert.throws(() => over.start(), /package maximum/);
   const fit = new Host(
     {
-      manifest: { id: 'test.memlimit', permissions: [] },
+      manifest: { id: 'test.memlimit', abi: { min: '5.0', target: '5.0' }, permissions: [] },
       assets: new Map(),
       wasm: wasmWithMemory(33, 127)
     },
@@ -131,7 +132,7 @@ test('full-panel 320x480 canvas uses platform memory; ordinary and partial surfa
   h.memory = new WebAssembly.Memory({ initial: 8 });
   h.heap = 4096;
   t.after(() => h.stop());
-  const api = h.imports(),
+  const api = serviceApi(h),
     desc = h.alloc(24),
     out = h.alloc(4),
     buf = h.alloc(32);
@@ -169,7 +170,7 @@ test('scale-fit keeps the app buffer and inverse-maps touch into it', t => {
   h.memory = new WebAssembly.Memory({ initial: 4 });
   h.heap = 4096;
   t.after(() => h.stop());
-  const api = h.imports(),
+  const api = serviceApi(h),
     desc = h.alloc(24),
     out = h.alloc(4),
     buf = h.alloc(32);

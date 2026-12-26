@@ -1,5 +1,5 @@
 'use strict';
-// ABI 3.12. Real RFC6455 WebSocket/WSS over the same two transport slots and
+// Real RFC6455 WebSocket/WSS over the same two transport slots and
 // one verified-TLS lease shared with TCP/UDP/HTTP/MQTT; one client per device.
 // Public semantics mirror the firmware service and use the public state space
 // (CONNECTING=1 TLS=2 UPGRADE=3 READY=4 CLOSED=6 FAILED=7 CANCELLED=8; the
@@ -132,13 +132,24 @@ class Ws {
     s.socket = null;
     this.drop(s);
   }
-  connect(p, n, timeout) {
+  connect(p, n, timeout, headersOffset = 0, headersLength = 0) {
     if (this.gate()) return this.gate();
     [p, n, timeout] = [p, n, timeout].map(x => x >>> 0);
     if (!n || n > 1024 || !timeout || timeout < 100 || timeout > 30000) return -1;
-    let u;
+    let u, headers;
     try {
       u = parse(this.bytes(p, n).toString('ascii'));
+      if (headersLength) {
+        if (!u.tls || !headersOffset || headersLength > 768) return -1;
+        const block = this.bytes(headersOffset, headersLength).toString('latin1');
+        if (!block.endsWith('\r\n')) return -1;
+        headers = Object.create(null);
+        for (const line of block.slice(0, -2).split('\r\n')) {
+          const field = /^(authorization|device-id|client-id|protocol-version): *([!-~][ -~]*)$/i.exec(line);
+          if (!field || field[1].toLowerCase() in headers) return -1;
+          headers[field[1].toLowerCase()] = field[2].trimEnd();
+        }
+      }
     } catch (e) {
       return mapped(e.code);
     }
@@ -183,10 +194,10 @@ class Ws {
     this.slots.set(id, s);
     s.timer = setInterval(() => this.tick(s), 25);
     s.timer.unref();
-    this.begin(s);
+    this.begin(s, headers);
     return id;
   }
-  begin(s) {
+  begin(s, headers) {
     if (s.closing || Ws.terminal(s)) return;
     this.mark(s, 1);
     s.deadline = Date.now() + s.timeout;
@@ -227,6 +238,7 @@ class Ws {
     const options = {
       family: 4,
       lookup,
+      headers,
       maxPayload: 65535,
       perMessageDeflate: false,
       ...(s.u.tls
@@ -507,16 +519,6 @@ class Ws {
     for (const s of [...this.slots.values()]) this.close(s);
     this.host = null;
     releaseWs(this);
-  }
-  imports() {
-    return {
-      aster_ws_connect: (p, n, t) => this.connect(p, n, t),
-      aster_ws_status: (h, p, s) => this.status(h, p, s),
-      aster_ws_send: (h, o, p, n) => this.send(h, o, p, n),
-      aster_ws_recv: (h, p, s) => this.recv(h, p, s),
-      aster_ws_cancel: h => this.cancel(h),
-      aster_ws_close: h => this.gate() || this.close(this.slots.get(h >>> 0))
-    };
   }
 }
 module.exports = { Ws, parse };

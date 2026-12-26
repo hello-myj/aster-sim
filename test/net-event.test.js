@@ -1,5 +1,6 @@
-const { legacy } = require('../src/net');
-('use strict');
+'use strict';
+const { netFixture } = require('./net-fixture');
+const { wasmFixture } = require('./fixtures');
 // N5.5: coalesced network state events in the simulator. Mirrors the firmware
 // contract: one pending change per handle (newest wins), bounded to 8 distinct
 // handles, delivered one per frame BEFORE the FRAME event (SYS code 3).
@@ -19,8 +20,12 @@ async function until(fn) {
 }
 function setup(t) {
   const file = process.env.ASTER_NET_EVENT_APP;
-  const h = new Host(loadPackage(file), { network: true });
-  const a = h.imports();
+  const pkg = file ? loadPackage(file) : {
+    manifest: { id: 'test.net.event', abi: { min: '5.0', target: '5.0' }, permissions: ['net'] },
+    wasm: wasmFixture(undefined, 'aster_net_call'),
+    assets: new Map()
+  };
+  const h = new Host(pkg, { network: true });
   // Capture every delivered event before the guest sees it.
   h.delivered = [];
   const rawCall = h.call.bind(h);
@@ -40,11 +45,10 @@ function setup(t) {
   };
   t.after(() => h.stop());
   h.start();
-  return { h, a, n: legacy(h) };
+  return { h, n: netFixture(h) };
 }
 test(
   'net events coalesce per handle: newest state wins, no queue buildup',
-  { skip: !process.env.ASTER_NET_EVENT_APP },
   t => {
     const x = setup(t);
     x.h.netEventRaw(7, 3, 1);
@@ -62,7 +66,6 @@ test(
 );
 test(
   'bounded ring keeps 8 distinct handles and evicts the oldest',
-  { skip: !process.env.ASTER_NET_EVENT_APP },
   t => {
     const x = setup(t);
     for (let i = 0; i < 12; i++) x.h.netEventRaw(100 + i, 5, 4);
@@ -73,7 +76,6 @@ test(
 );
 test(
   'event is delivered before FRAME with SYS code 3 and handle/state only',
-  { skip: !process.env.ASTER_NET_EVENT_APP },
   async t => {
     const srv = http.createServer((req, res) => res.end('ok'));
     srv.listen(0, '127.0.0.1');

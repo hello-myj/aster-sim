@@ -1,5 +1,5 @@
-const { legacy } = require('../src/net');
-('use strict');
+'use strict';
+const { netFixture } = require('./net-fixture');
 const test = require('node:test'),
   assert = require('node:assert/strict'),
   http = require('node:http'),
@@ -23,9 +23,8 @@ function setup(t, extra = {}) {
     { network: true, ...extra }
   );
   h.memory = new WebAssembly.Memory({ initial: 1 });
-  const a = h.imports();
   t.after(() => h.stop());
-  return { h, a, n: legacy(h) };
+  return { h, n: netFixture(h) };
 }
 function start(x, url, timeout = 5000, limit = 1048576, method = 1, headers = '') {
   const u = Buffer.from(url),

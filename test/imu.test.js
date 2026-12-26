@@ -1,4 +1,5 @@
 'use strict';
+const { serviceApi } = require('./fixtures');
 require('../scripts/integration-inputs').requireIntegrationInputs();
 const test = require('node:test'),
   assert = require('node:assert/strict');
@@ -10,7 +11,7 @@ function setup() {
   h.heap = 4096;
   let clock = 100;
   h.now = () => clock;
-  const api = h.imports(),
+  const api = serviceApi(h),
     out = (size, version = 1) => {
       const p = h.alloc(size);
       h.bytes(p, size).fill(0xaa);
@@ -26,7 +27,7 @@ function setup() {
     values: p => Array.from({ length: 6 }, (_, i) => h.bytes(p + 24 + i * 4, 4).readFloatLE())
   };
 }
-test('ABI 3.7 paired IMU samples, cache TTL and u32 wraparound', t => {
+test('paired IMU samples, cache TTL and u32 wraparound', t => {
   const { h, api, out, time, values } = setup();
   t.after(() => h.stop());
   assert.equal(
@@ -115,7 +116,7 @@ test(
   { skip: !process.env.ASTER_SIM_IMUCUBE_AST },
   t => {
     const pkg = loadPackage(process.env.ASTER_SIM_IMUCUBE_AST);
-    assert.equal(pkg.manifest.abi.min, '4.0');
+    assert.match(pkg.manifest.abi.min, /^5\.0(?:\.0)?$/);
     const h = new Host(pkg);
     let clock = 100;
     h.now = () => clock;
