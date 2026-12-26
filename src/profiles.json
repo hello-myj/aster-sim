@@ -1,0 +1,56 @@
+{
+  "osptek-p4": {
+    "label": "鱼鹰光电 P4C5 · ST7102 · 480 × 480",
+    "width": 480,
+    "height": 480,
+    "board": "osptek-p4-st7102",
+    "arch": 3,
+    "soc": "esp32p4",
+    "touch": 5,
+    "missingFeatures": ["accelerometer", "gyroscope"],
+    "target": "riscv"
+  },
+  "lckfb-s3": {
+    "label": "立创 ESP32-S3 实战派 · 240 × 320",
+    "width": 240,
+    "height": 320,
+    "board": "aster.esp32s3.lckfb",
+    "arch": 1,
+    "soc": "esp32s3",
+    "touch": 2,
+    "target": "xtensa"
+  },
+  "fakepod-s31": {
+    "label": "FAKE POD NANO PRO · 460 × 460",
+    "width": 460,
+    "height": 460,
+    "board": "fakepod-s31",
+    "arch": 3,
+    "soc": "esp32s31",
+    "touch": 1,
+    "target": "riscv",
+    "cliOnly": true
+  },
+  "waveshare-35b": {
+    "label": "Waveshare ESP32-S3 35B · 320 × 480",
+    "width": 320,
+    "height": 480,
+    "board": "aster.esp32s3.waveshare35b",
+    "arch": 1,
+    "soc": "esp32s3",
+    "touch": 2,
+    "target": "xtensa",
+    "missingFeatures": ["accelerometer", "gyroscope"],
+    "cliOnly": true
+  },
+  "custom": {
+    "label": "自定义分辨率",
+    "width": 320,
+    "height": 480,
+    "board": "aster.simulator",
+    "arch": 4,
+    "soc": "host",
+    "touch": 5,
+    "target": "riscv"
+  }
+}

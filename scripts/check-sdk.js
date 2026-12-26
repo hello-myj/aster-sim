@@ -81,6 +81,22 @@ function checkSdk(root) {
     .map(name => name.slice(0, -5))
     .sort();
   assert.ok(platforms.includes('xtensa'), 'SDK platform target xtensa is missing');
+  const boards = [];
+  for (const [name, profile] of Object.entries(require('../src/profiles.json'))) {
+    if (name === 'custom') continue;
+    const board = read(`hardware/${name}.json`);
+    assert.equal(profile.board, board.board_id, name);
+    assert.equal(profile.soc, board.soc, name);
+    assert.equal(profile.target, board.cpu, name);
+    assert.equal(profile.arch, { xtensa: 1, riscv: 3 }[board.cpu], name);
+    // The desktop can start with a different orientation from the firmware.
+    assert.deepEqual([profile.width, profile.height].sort(),
+      [board.display.width, board.display.height].sort(), name);
+    for (const feature of ['accelerometer', 'gyroscope'])
+      assert.equal(!(profile.missingFeatures || []).includes(feature),
+        board.capabilities.includes(feature), `${name} ${feature}`);
+    boards.push(name);
+  }
   for (const name of platforms) {
     const target = read(`targets/${name}.json`);
     assert.equal(target.id, name);
@@ -95,7 +111,8 @@ function checkSdk(root) {
     abi: snapshot.abi,
     publicImports: domains.length,
     serviceOperations: Object.keys(api.operations).length,
-    platforms
+    platforms,
+    boards
   };
 }
 if (require.main === module) {

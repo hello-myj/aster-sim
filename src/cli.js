@@ -11,14 +11,18 @@ const compatibility = require('./sdk-compat.json');
 const { AudioReplay } = require('./audio-replay');
 const { stopWorker } = require('./worker-stop');
 const { validateReplay } = require('./replay');
+const { validSharedPath } = require('./package');
+const profiles = require('./profiles.json');
 const version = require('../package.json').version;
 const help = `aster-sim ${version} — Aster ABI ${compatibility.abi} WASM APP simulator
 Usage: aster-sim APP.ast [--resolution 240x320] [options]
+  --profile NAME         Device profile: ${Object.keys(profiles).join(', ')}
   --width N --height N    Window size; manifest orientation applies. This is the glass.
   --scale N              Window display scale (default 2; APP pixels unchanged)
   --headless --frames N  Run N frames without a window (CI; default 120)
   --screenshot FILE.png  Save final screen on exit
   --state DIR            Opt-in disk storage (default: session memory only)
+  --sd-file NAME=FILE    Seed /sd/NAME in memory, repeatable; source is never modified
   --apps DIR             Additional .ast packages for appmgr switching
   --camera FILE          Image as virtual RGB565 camera (max 320x240)
   --pcm-input FILE       Raw 44100 Hz stereo S16LE recording fixture
@@ -38,7 +42,7 @@ Usage: aster-sim APP.ast [--resolution 240x320] [options]
 Only WASM is executed; any native AOT payload in .ast is ignored.
 `;
 function parse(argv) {
-  const opts = { width: 240, height: 320, scale: 2, port: 0, watchdog: 10, files: [] };
+  const opts = { scale: 2, port: 0, watchdog: 10, files: [] };
   const booleans = {
     '--headless': 'headless',
     '--no-open': 'noOpen',
@@ -68,6 +72,28 @@ function parse(argv) {
     const arg = argv[i];
     if (arg === '--version') return { version: true };
     if (arg === '--help' || arg === '-h') return { help: true };
+    if (arg === '--profile') {
+      const name = argv[++i];
+      if (!Object.hasOwn(profiles, name)) throw Error('Unknown device profile: ' + name);
+      const { board, arch, soc, touch } = profiles[name];
+      opts.profile = name;
+      opts.deviceProfile = { board, arch, soc, platform: name === 'custom' ? 'simulator' : 'desktop' };
+      opts.maxTouchPoints = touch;
+      opts.missingFeatures = profiles[name].missingFeatures;
+      continue;
+    }
+    if (arg === '--sd-file') {
+      const pair = argv[++i] || '', pos = pair.indexOf('=');
+      const name = pair.slice(0, pos);
+      if (pos < 1 || pos === pair.length - 1 || !validSharedPath(name) ||
+          Buffer.byteLength(name) + 4 >= 160)
+        throw Error('Expected --sd-file relative/name=local-file under shared /sd');
+      opts.sdFiles ||= [];
+      if (opts.sdFiles.some(x => x.name.toLowerCase() === name.toLowerCase()))
+        throw Error('Duplicate virtual SD name');
+      opts.sdFiles.push({ name, file: path.resolve(pair.slice(pos + 1)) });
+      continue;
+    }
     if (booleans[arg]) {
       opts[booleans[arg]] = true;
       continue;
@@ -93,6 +119,9 @@ function parse(argv) {
     opts.files.push(path.resolve(arg));
   }
   if (!opts.files.length) throw Error('APP path required; use --help');
+  if (opts.sdFiles && opts.state) throw Error('--sd-file is memory only; omit --state');
+  opts.width ??= profiles[opts.profile]?.width ?? 240;
+  opts.height ??= profiles[opts.profile]?.height ?? 320;
   for (const name of ['width', 'height'])
     if (!Number.isInteger(opts[name]) || opts[name] < 16 || opts[name] > 2048)
       throw Error(`${name} must be 16..2048`);
@@ -109,7 +138,7 @@ function parse(argv) {
       throw Error('Replay uses one APP and fresh memory storage; --state/--apps are not supported');
     if (fs.statSync(opts.replayFile).size > 8 * 1024 * 1024)
       throw Error('Replay file exceeds 8 MiB');
-    opts.replay = validateReplay(JSON.parse(fs.readFileSync(opts.replayFile, 'utf8')));
+    opts.replay = validateReplay(JSON.parse(fs.readFileSync(opts.replayFile, 'utf8')), opts.maxTouchPoints);
     opts.frames = opts.frames ?? opts.replay.frames;
     if (opts.frames > opts.replay.frames) throw Error('Replay --frames exceeds scenario length');
     opts.headless = true;
@@ -160,7 +189,7 @@ async function main(opts) {
     sources: Object.fromEntries(
       fs
         .readdirSync(__dirname)
-        .filter(f => f.endsWith('.js'))
+        .filter(f => f.endsWith('.js') || f === 'profiles.json')
         .sort()
         .map(f => [f, hash(path.join(__dirname, f))])
     ),
@@ -172,6 +201,7 @@ async function main(opts) {
       })
     ),
     scenarioSha256: opts.replayFile ? hash(opts.replayFile) : null,
+    profile: opts.profile || null,
     peripheralInputs: Object.fromEntries(
       ['camera', 'pcmInput', 'manifest']
         .filter(k => opts[k] && fs.existsSync(opts[k]))
@@ -288,7 +318,9 @@ async function main(opts) {
     if (msg.diagnostics) lastDiagnostics = msg.diagnostics;
     if (['heartbeat', 'ready', 'done'].includes(msg.type)) last = Date.now();
     if (msg.type === 'ready') {
-      info = { ...msg, scale: opts.scale, wifi: !!opts.wifi };
+      const { sdInputs, ...ready } = msg;
+      if (sdInputs) provenance.sdInputs = sdInputs;
+      info = { ...ready, scale: opts.scale, wifi: !!opts.wifi };
       console.log(
         `Running ${msg.manifest.id}: ${msg.width}x${msg.height}, WASM (AOT ${msg.hasAot ? 'ignored' : 'absent'})`
       );

@@ -150,8 +150,7 @@ test('WASM Trap report preserves APP and failing callback after cleanup', t => {
 });
 
 test(
-  'Windows repeatedly cleans native graphics after traps and allocation failures',
-  { skip: process.platform !== 'win32' },
+  'runtime repeatedly cleans native graphics after traps and allocation failures',
   t => {
     const { wasmFixture } = require('./fixtures');
     for (let i = 0; i < 12; i++) {

@@ -34,6 +34,12 @@
 
 游戏音效与录屏音轨见[音频说明](docs/continuous-audio.md)。固定输入复测可用[命令行回放](docs/replay.md)，包括[权限变更和回收](docs/replay-permissions.md)。
 
+命令行也可选择板型和临时 SD 文件。以下命令在 P4C5 配置中打开文件浏览器，并列出目录中其他安装包提供的打开方式。应用对临时文件的改动只保留在本次会话中。
+
+```sh
+node src/cli.js apps/aster.files.ast --apps apps --profile osptek-p4 --sd-file demo.h264=./demo.h264
+```
+
 桌面与命令行都支持同一应用目录中的前台交接。安装文件浏览器和匹配的处理应用后，可从共享 SD 目录打开卡带或视频。输入法包使用 `input_method = true` 声明角色，请求方和提供方都要声明 `ime`。短消息两端都需要 `ipc`。模拟器在旧实例正常停止后才交付数据，目标被替换时取消交接。相机连续采集只使用显式提供的模拟图像，不访问电脑摄像头。
 
 ## 单独运行 APP

@@ -106,36 +106,9 @@ def distribution():
 
 
 PROFILES = {
-    'osptek-p4': {
-        'label': '鱼鹰光电 P4C5 · ST7102 · 480 × 480',
-        'width': 480,
-        'height': 480,
-        'board': 'osptek-p4-st7102',
-        'arch': 3,
-        'soc': 'esp32p4',
-        'touch': 5,
-        'target': 'riscv',
-    },
-    'lckfb-s3': {
-        'label': '立创 ESP32-S3 实战派 · 240 × 320',
-        'width': 240,
-        'height': 320,
-        'board': 'aster.esp32s3.lckfb',
-        'arch': 1,
-        'soc': 'esp32s3',
-        'touch': 2,
-        'target': 'xtensa',
-    },
-    'custom': {
-        'label': '自定义分辨率',
-        'width': 320,
-        'height': 480,
-        'board': 'aster.simulator',
-        'arch': 4,
-        'soc': 'host',
-        'touch': 5,
-        'target': 'riscv',
-    },
+    key: item
+    for key, item in json.loads((ROOT / 'src/profiles.json').read_text(encoding='utf-8')).items()
+    if not item.get('cliOnly')
 }
 
 PROFILE_ALIASES = {'p4': 'osptek-p4', 'lckfb': 'lckfb-s3'}
@@ -473,9 +446,7 @@ class Window(QMainWindow):
                     },
                     'networkCA': str(distribution()[1]),
                     'firmwareFonts': str(self.sd() / 'aster/fonts'),
-                    'missingFeatures': (
-                        ['accelerometer', 'gyroscope'] if self.profile_key == 'osptek-p4' else []
-                    ),
+                    'missingFeatures': profile.get('missingFeatures', []),
                 },
             }
         )

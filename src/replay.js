@@ -29,8 +29,9 @@ const FEATURES = {
   'graphics-accel': 24,
   cli: 25
 };
-function validateReplay(value) {
+function validateReplay(value, maxTouchPoints = 2) {
   const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
+  if (!integer(maxTouchPoints, 1, 5)) throw Error('Invalid replay touch capacity');
   if (
     !value ||
     value.version !== 1 ||
@@ -76,7 +77,7 @@ function validateReplay(value) {
         !integer(e.x, 0, 2047) ||
         !integer(e.y, 0, 2047) ||
         ![1, 2, 3].includes(e.action) ||
-        (e.slot !== undefined && !integer(e.slot, 0, 1))
+        (e.slot !== undefined && !integer(e.slot, 0, maxTouchPoints - 1))
       )
         throw Error('Invalid replay touch');
     } else if (e.type === 'key') {
@@ -105,8 +106,8 @@ function validateReplay(value) {
   return value;
 }
 class Replay {
-  constructor(value) {
-    this.config = validateReplay(value);
+  constructor(value, maxTouchPoints) {
+    this.config = validateReplay(value, maxTouchPoints);
     this.frame = 0;
     this.cursor = 0;
     this.ms = 0;

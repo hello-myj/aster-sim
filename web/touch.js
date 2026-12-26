@@ -1,8 +1,9 @@
-/* SPDX-License-Identifier: MIT. Two browser pointers -> stable Aster slots. */
+/* SPDX-License-Identifier: MIT. Map browser pointers to stable Aster slots. */
 (function (root) {
   'use strict';
   function connectTouchPointers(canvas, emit) {
     const pointers = new Map();
+    let capacity = 2;
     function position(event) {
       const r = canvas.getBoundingClientRect();
       return {
@@ -22,12 +23,14 @@
     canvas.onpointerdown = event => {
       if (
         pointers.has(event.pointerId) ||
-        pointers.size >= 2 ||
+        pointers.size >= capacity ||
         (event.button !== undefined && event.button !== 0)
       )
         return;
       const used = new Set([...pointers.values()].map(p => p.slot));
-      const point = { ...position(event), slot: used.has(0) ? 1 : 0 };
+      let slot = 0;
+      while (used.has(slot)) slot++;
+      const point = { ...position(event), slot };
       pointers.set(event.pointerId, point);
       canvas.focus();
       try {
@@ -57,6 +60,11 @@
     }
     canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = end;
     return {
+      configure(count) {
+        // No held contact may be transferred to the next guest.
+        pointers.clear();
+        capacity = Number.isInteger(count) && count >= 1 && count <= 5 ? count : 2;
+      },
       release() {
         for (const point of pointers.values()) send(point, 3);
         pointers.clear();

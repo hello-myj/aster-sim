@@ -1,16 +1,37 @@
 'use strict';
 const { parentPort: threadPort, workerData: threadData } = require('node:worker_threads');
 function boot(parentPort, workerData) {
-  const { loadPackage } = require('./package');
+  const { loadPackage, validSharedPath } = require('./package');
   const { Host } = require('./host');
   const { takeLaunch } = require('./launch');
   const fs = require('node:fs');
+  const path = require('node:path');
+  const { createHash } = require('node:crypto');
   const { MemoryFS } = require('./memory-fs');
   const { Replay } = require('./replay');
-  const replay = workerData.replay ? new Replay(workerData.replay) : null;
+  const replay = workerData.replay ? new Replay(workerData.replay, workerData.maxTouchPoints) : null;
   const memoryStorage = workerData.state
     ? undefined
     : new MemoryFS(replay?.config.faults?.storage_bytes);
+  let sdInputs;
+  function seedSd() {
+    if (!workerData.sdFiles || sdInputs) return;
+    if (!memoryStorage) throw Error('SD input requires memory storage');
+    sdInputs = {};
+    for (const {name, file} of workerData.sdFiles) {
+      if (!validSharedPath(name) || Buffer.byteLength(name) + 4 >= 160)
+        throw Error('Invalid virtual SD name');
+      const stat = fs.statSync(file);
+      if (!stat.isFile()) throw Error('SD input must be a regular file');
+      memoryStorage.reserve(null, stat.size);
+      const target = path.join(host.shared, 'sd', name);
+      if (memoryStorage.existsSync(target)) throw Error('Duplicate virtual SD entry');
+      memoryStorage.mkdirSync(path.dirname(target), { recursive: true });
+      const bytes = fs.readFileSync(file);
+      memoryStorage.writeFileSync(target, bytes);
+      sdInputs['/sd/' + name] = createHash('sha256').update(bytes).digest('hex');
+    }
+  }
   let host,
     timeout,
     activePkg,
@@ -102,12 +123,15 @@ function boot(parentPort, workerData) {
       send,
       clock: replay ? () => replay.ms : undefined,
       epochMs: replay?.config.epoch_ms,
-      missingFeatures: fault.missing_features,
+      missingFeatures: [...(workerData.missingFeatures || []), ...(fault.missing_features || [])],
       allocationFailAt: fault.allocation_fail_at
     });
+    seedSd();
     host.start();
     send({
       type: 'ready',
+      sdInputs,
+      maxTouchPoints: host.maxTouchPoints,
       width: host.width,
       height: host.height,
       manifest: host.manifest,

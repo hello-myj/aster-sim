@@ -6,7 +6,17 @@
 node src/cli.js <应用>.ast --replay scenario.json --diagnostics report.json --screenshot final.png
 ```
 
-不能同时使用 `--state` 或 `--apps`。`--frames` 可以提前停止，不能超过场景长度。
+回放独占内存文件系统，不能同时使用 `--state` 或 `--apps`。`--frames` 可以提前停止，不能超过场景长度。
+
+指定 `--profile osptek-p4` 会使用 480×480、5 个触点和 P4C5 的设备标识。指定 `--profile lckfb-s3` 使用 240×320 和 2 个触点。两种配置和桌面端读取[同一份设备表](../src/profiles.json)。显式分辨率可以覆盖画布尺寸，单独设置尺寸不会改变板型。回放事件中的 `slot` 从 0 开始。
+
+命令行另有 `fakepod-s31`（460×460、单触点）和 `waveshare-35b`（320×480、双触点）两种布局回归配置。板型影响启动筛选、触点上限、显示尺寸和惯性传感器能力。相机和麦克风仍需显式提供测试输入。所有配置只执行 WASM，不能用于判断硬件吞吐或设备 AOT 速度。
+
+使用 `--sd-file 目标相对路径=本机文件` 可以在虚拟 SD 中预置测试数据。该选项可以重复，启动时将内容复制到当前会话内存中。应用读写副本，源文件不变，重置应用时保留副本。参数中的目标相对于 `/sd/`，不接受绝对路径、保留目录、重复目标或过长的文件名。模拟器在诊断的 `sdInputs` 中按虚拟路径记录输入的 SHA-256。存储限额也计算这些数据。
+
+```sh
+node src/cli.js viewer.ast --profile osptek-p4 --sd-file video/demo.h264=./demo.h264 --replay scenario.json --diagnostics report.json
+```
 
 ```json
 {

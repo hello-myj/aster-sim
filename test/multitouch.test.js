@@ -127,4 +127,18 @@ test('browser pointer capture maps two IDs to stable slots and releases cancel/l
   pointers.release();
   assert.deepEqual([sent.at(-1).action, sent.at(-1).slot], [3, 0]);
   assert.equal(sent.length, 7);
+  pointers.configure(5);
+  sent.length = 0;
+  for (let id = 1; id <= 6; id++) canvas.onpointerdown(e(id));
+  assert.deepEqual(sent.map(p => p.slot), [0, 1, 2, 3, 4]);
+  canvas.onpointercancel(e(4));
+  canvas.onpointerdown(e(7));
+  assert.equal(sent.at(-1).slot, 3);
+  pointers.configure(1);
+  sent.length = 0;
+  canvas.onpointerup(e(1));
+  canvas.onpointerdown(e(5));
+  canvas.onpointerdown(e(6));
+  assert.deepEqual(sent.map(p => [p.action,p.slot]), [[1,0]]);
+  pointers.release();
 });
