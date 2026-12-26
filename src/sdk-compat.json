@@ -64,7 +64,7 @@
   ],
   "contractHashes": {
     "contract/api.json": "c270af1fec96733a7918093666aeb73679b62985c45e7eec35f2229c7323ca5f",
-    "include/aster/app.h": "e5cfe6001e0f869fe6251732d050d606981f2097ac182b13781031d78cfa543a",
+    "include/aster/app.h": "a3a3e2fc75e59aeb503b4e3ce69361566a1f096d9fa37d725b8a442fc432ca6b",
     "include/aster/appmgr.h": "cfccf0091328d3455aba6a6ce93d9d82b0f430b848e33b525888b909943f512d",
     "include/aster/aster.h": "21cbc2e5c0d54222a9f8367543182c791e8d57e91a28cd11fb852284eb3e6b5d",
     "include/aster/audio.h": "a862dc4896bb365231efe867926b9c9c5238b26b0b6f3243c40ce59204f27c24",
@@ -95,7 +95,7 @@
     "include/aster/surface.h": "0e4121bcc4efb41a5e2b2fbd98d2091af5419b49ceb67c988e1234f0ea5d4910",
     "include/aster/system.h": "8b5f15de18309d03c0132976a199786221da2a32433e5dcd5ec6db51585a37d4",
     "include/aster/time.h": "eeacfef105be91753f2aac3fdfa43d71d3dea72d83dc1a677200ba916699b295",
-    "include/aster/timer.h": "e18561d9bf5290b9bcdee6a64c9ae363d9fc61f0fe8c5b312f7fd9b39dbb9c39",
+    "include/aster/timer.h": "a5ed90acaf944c5f3ae07e77707a7aaec0ff6919cfd4f9f618662d9de4c1f2db",
     "include/aster/types.h": "0cb93a2d20fd26f58d568584de694aa559a085d239f177b0d14a332ee3764ce2",
     "include/aster/wifi.h": "b4fd2956d504b102e563eb35d5643a3325c47923939e134e37be97af723a227c",
     "include/aster/ws.h": "643891f6a32476a633914b2ad9433bfea44975d73aaa4b27728224f57016e771"
