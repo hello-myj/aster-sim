@@ -89,15 +89,18 @@ test(
     u.copy(x.h.bytes(100, u.length));
     const id = x.n.aster_http_request(1, 100, u.length, 0, 0, 0, 0, 5000, 1024);
     assert.ok(id > 0);
+    // A fast loopback request can reach DONE before the first FRAME.
+    // Wait for a terminal state so the coalesced event is deterministic.
     await until(() => {
-      x.h.tick();
-      return x.h.delivered.some(e => e.type === 5);
+      assert.equal(x.n.aster_http_status(id, 256, 56), 0);
+      return x.h.u32(264) >= 6;
     });
+    x.h.tick();
     const ev = x.h.delivered.find(e => e.type === 5);
     assert.equal(ev.code, 3, 'ASTER_SYS_NET_STATE');
     assert.equal(ev.value, id, 'handle only, no payload');
     assert.equal(ev.data2, 3, 'kind=HTTP');
-    assert.ok(ev.data3 >= 1 && ev.data3 <= 5, 'protocol state number');
+    assert.equal(ev.data3, 6, 'ASTER_HTTP_STATE_DONE');
     /* the SYS event must precede the FRAME that carries it */
     const idxSys = x.h.delivered.indexOf(ev);
     assert.equal(x.h.delivered[idxSys + 1].type, 1, 'FRAME follows the SYS event');

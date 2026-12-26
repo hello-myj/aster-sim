@@ -29,20 +29,27 @@ const FEATURES = {
   'graphics-accel': 24,
   cli: 25
 };
+// Round only the accumulated time. A 60 Hz clock advances by 16, 17, 17 ms.
+function replayTime(config, frame) {
+  if (config.step_ms !== undefined) return frame * config.step_ms;
+  return Math.floor(frame * 1000 * config.fps_den / config.fps_num);
+}
 function validateReplay(value, maxTouchPoints = 2) {
   const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
   if (!integer(maxTouchPoints, 1, 5)) throw Error('Invalid replay touch capacity');
-  if (
-    !value ||
-    value.version !== 1 ||
-    !integer(value.frames, 1, 1000000) ||
-    !integer(value.step_ms, 1, 1000) ||
-    !integer(value.seed, 0, 0xffffffff)
-  )
-    throw Error('Replay requires version=1, frames, step_ms and u32 seed');
+  if (!value || value.version !== 1 || !integer(value.frames, 1, 1000000) ||
+      !integer(value.seed, 0, 0xffffffff))
+    throw Error('Replay requires version=1, frames and u32 seed');
+  const { step_ms: step, fps_num: num, fps_den: den } = value;
+  // Match the existing 1..1000 ms interval range and keep all products
+  // within Number's exact integer range even at the maximum frame count.
+  if (step !== undefined
+    ? !integer(step, 1, 1000) || num !== undefined || den !== undefined
+    : !integer(den, 1, 1000000) || !integer(num, den, 1000 * den))
+    throw Error('Specify either integer step_ms (1..1000) or integer fps_num/fps_den (1..1000 Hz)');
   if (
     value.epoch_ms !== undefined &&
-    !integer(value.epoch_ms, 0, 8640000000000000 - value.frames * value.step_ms)
+    !integer(value.epoch_ms, 0, 8640000000000000 - replayTime(value, value.frames))
   )
     throw Error('Invalid replay epoch_ms');
   const faults = value.faults || {};
@@ -118,7 +125,7 @@ class Replay {
     return this.rng / 4294967296;
   }
   step(host) {
-    this.ms = this.frame * this.config.step_ms;
+    this.ms = replayTime(this.config, this.frame);
     while (
       this.cursor < this.config.events.length &&
       this.config.events[this.cursor].frame === this.frame

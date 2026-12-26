@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { Host } = require('../src/host');
+const { Replay } = require('../src/replay');
 const { loadPackage } = require('../src/package');
 const { serviceApi, wasmFixture } = require('./fixtures');
 
@@ -41,6 +42,21 @@ function fixture(t, options = {}, wasm = wasmFixture()) {
   return { host, api: serviceApi(host), words, read, call, sys, open, write, status, samples,
     advance: dt => { ms += dt; } };
 }
+
+test('60 Hz replay accepts 400 mono samples per frame for ten seconds without starvation', t => {
+  const r = new Replay({ version: 1, frames: 604, fps_num: 60, fps_den: 1, seed: 0, events: [] });
+  const f = fixture(t, { clock: () => r.ms, pcmOutput: undefined });
+  assert.equal(f.open(24000, 1, 2400, 1200), 0);
+  const block = Array(400).fill(17);
+  for (let i = 0; i < 600; i++) {
+    r.step(f.host);
+    assert.equal(f.write(block), 800);
+  }
+  assert.equal(r.ms, 9983);
+  assert.equal(f.call(4, f.host.u32(25)), 0);
+  for (let i = 0; i < 4; i++) r.step(f.host);
+  assert.deepEqual(f.status(), [4, 2400, 0, 240000, 240000, 0, 48000, 0]);
+});
 
 test('P4C5 PCM discovery is independent of permission and honors missing audio-out', t => {
   for (const options of [{}, { noAudio: true }, { deviceProfile: { board: 'aster.esp32s3.lckfb' } }]) {

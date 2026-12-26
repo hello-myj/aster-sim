@@ -192,6 +192,11 @@ test('scale-fit keeps the app buffer and inverse-maps touch into it', t => {
   assert.equal(h.u32(buf + 12), 100);
   assert.equal(h.u32(buf + 28), 2);
   assert.equal(api.aster_surface_present(h.u32(out)), 0);
+  const pixel = h.alloc(2);
+  h.bytes(pixel, 2).writeUInt16LE(0xf800);
+  assert.equal(api.aster_surface_flush(h.u32(out), pixel, 1, 0, 1, 1, 1), 0);
+  assert.equal(h.bytes(h.u32(buf + 8) + 2, 2).readUInt16LE(), 0xf800);
+  assert.equal(h.screen.getContext('2d').getImageData(51, 0, 1, 1).data[0], 255);
   assert.deepEqual(h.mapTouch(0, 50), { x: 0, y: 50 });
   assert.deepEqual(h.mapTouch(100, 50), { x: 50, y: 50 });
   assert.deepEqual(h.mapTouch(199, 0), { x: 99, y: 0 });

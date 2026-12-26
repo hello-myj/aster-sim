@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { inflateSync } = require('node:zlib');
 const { Host } = require('../src/host');
 const { createCanvas, to565 } = require('../src/graphics');
+const { serviceApi } = require('./fixtures');
 const { nextDeadline } = require('../src/desktop-worker');
 
 function fixture(width, height, orientation, rgb565Frames = true) {
@@ -76,4 +77,50 @@ test('frame pacing absorbs timer jitter and restarts after suspension or FPS cha
   assert.equal(nextDeadline(100, 103, 50), 120);
   assert.equal(nextDeadline(120, 121, 25), 160);
   assert.equal(nextDeadline(160, 5000, 50), 5020);
+});
+
+for (const rgb565 of [false, true]) {
+  test(`direct flush patches only the display, preserving the private canvas (rgb565=${rgb565})`, () => {
+    const { host, surface, frames, pixels } = fixture(4, 4, undefined, rgb565);
+    host.heap = 4096;
+    const api = serviceApi(host);
+    const handle = host.add('surface', { ...surface, canvas: createCanvas(4, 4) });
+    pixels.writeUInt16LE(0x001f, 0);
+    assert.equal(api.aster_surface_present(handle), 0);
+    // Edit the private canvas outside the patch before submitting an external,
+    // padded, unaligned source. Do not read the pending desktop frame yet.
+    pixels.writeUInt16LE(0x07e0, 0);
+    const src = host.alloc(16) + 1;
+    host.bytes(src, 8).set([0, 248, 255, 255, 1, 2, 224, 7]);
+    assert.equal(api.aster_surface_flush(handle, src, 1, 0, 1, 2, 3), 0);
+    assert.equal(api.aster_surface_flush(handle, surface.ptr, 3, 3, 1, 1, 1), 0);
+    assert.equal(host.presentCount, 3);
+    const visible = to565(host.screen);
+    assert.equal(visible.readUInt16LE(0), 0x001f);
+    assert.equal(visible.readUInt16LE(2), 0xf800);
+    assert.equal(visible.readUInt16LE(10), 0x07e0);
+    assert.equal(visible.readUInt16LE(30), 0x07e0);
+    assert.equal(pixels.readUInt16LE(2), 0);
+    assert.equal(pixels.readUInt16LE(10), 0);
+    if (rgb565) assert.deepEqual(inflateSync(frames[2].data), visible);
+    assert.equal(api.aster_surface_flush(handle, src, 0, 0, 1, 3, 0x40000000), -1);
+    assert.equal(host.presentCount, 3);
+    assert.equal(api.aster_surface_present(handle), 0);
+    assert.deepEqual(to565(host.screen), pixels);
+  });
+}
+
+test('a direct update before acquire does not seed the private canvas', () => {
+  const { host } = fixture(4, 4, undefined, false);
+  host.heap = 4096;
+  const api = serviceApi(host);
+  const handle = host.add('surface', { w: 4, h: 4, flags: 0, ptr: 0, canvas: createCanvas(4, 4) });
+  const src = host.alloc(2), buf = host.alloc(32);
+  host.bytes(src, 2).writeUInt16LE(0xf800);
+  assert.equal(api.aster_surface_flush(handle, src, 0, 0, 1, 1, 1), 0);
+  assert.equal(to565(host.screen).readUInt16LE(0), 0xf800);
+  host.u32(buf, 32);
+  host.u32(buf + 4, 1);
+  assert.equal(api.aster_surface_acquire(handle, buf, 32), 0);
+  assert.equal(host.bytes(host.u32(buf + 8), 2).readUInt16LE(0), 0);
 });

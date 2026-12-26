@@ -71,7 +71,10 @@ function boot(parentPort, workerData) {
       diagnostics,
       state,
       replay: replay
-        ? { steps: replay.frame, seed: replay.config.seed, stepMs: replay.config.step_ms }
+        ? { steps: replay.frame, seed: replay.config.seed,
+            ...(replay.config.step_ms !== undefined
+              ? { stepMs: replay.config.step_ms }
+              : { fpsNum: replay.config.fps_num, fpsDen: replay.config.fps_den }) }
         : null
     });
     parentPort.close();

@@ -137,11 +137,160 @@ test('normal RGB565 surface preserves acquired pixels, flush clipping and destru
   h.bytes(ptr, 2).writeUInt16LE(0xf800);
   assert.equal(api.aster_surface_present(surface), 0);
   assert.equal(h.screen.getContext('2d').getImageData(0, 0, 1, 1).data[0], 255);
+  const before = h.presentCount;
+  assert.equal(api.aster_surface_flush(surface, 0, 0, 0, 1, 1, 1), -1);
+  assert.equal(h.presentCount, before);
+  assert.equal(h.screen.getContext('2d').getImageData(0, 0, 1, 1).data[0], 255);
   assert.equal(api.aster_surface_flush(surface, ptr, 3, 3, 2, 2, 2), -1);
   assert.equal(api.aster_surface_flush(surface, ptr, 3, 3, 1, 1, 1), 0);
   assert.equal(h.screen.getContext('2d').getImageData(3, 3, 1, 1).data[0], 255);
   assert.equal(api.aster_surface_destroy(surface), 0);
   assert.equal(api.aster_surface_present(surface), -10);
+});
+test('frame requests use the default for zero and cap unsigned values at 60', t => {
+  const { h, api } = setup(t);
+  for (const fps of [0, ...Array.from({ length: 60 }, (_, i) => i + 1), 61, 120, 0xffffffff]) {
+    assert.equal(api.aster_app_set_framerate(fps), 0);
+    assert.equal(h.fps, Math.min(fps || 30, 60));
+  }
+});
+test('eight timer handles, including fired one-shots, remain owned until destroyed', t => {
+  const { h, api } = setup(t);
+  let now = 0;
+  h.options.clock = () => now;
+  const out = h.alloc(4);
+  assert.equal(api.aster_timer_create(1, 0, 0, 0), -1);
+  assert.equal(api.aster_timer_create(1, 0, 0, h.memory.buffer.byteLength - 3), -1);
+  assert.equal(api.aster_timer_destroy(0), -10);
+  for (const [period, repeat] of [[0, 0], [86400001, 0], [1, 2], [1, -1]])
+    assert.equal(api.aster_timer_create(period, repeat, 0, out), -1);
+  const ids = [];
+  for (let i = 0; i < 8; i++) {
+    assert.equal(api.aster_timer_create(1, 0, i, out), 0);
+    ids.push(h.u32(out));
+  }
+  const fired = [];
+  h.event = (type, [id]) => { if (type === 3) fired.push(id); };
+  now = 2;
+  h.tick();
+  now = 3;
+  h.tick();
+  assert.deepEqual(fired, ids);
+  assert.equal(api.aster_timer_create(1, 0, 0, out), -11);
+  assert.equal(api.aster_timer_destroy(ids[0]), 0);
+  assert.equal(api.aster_timer_destroy(ids[0]), -10);
+  assert.equal(api.aster_timer_create(86400000, 1, 0, out), 0);
+  assert.notEqual(h.u32(out), ids[0]);
+});
+test('unaligned timer outputs work and exhausted 24-bit serials never alias an old handle', t => {
+  const { h, api } = setup(t);
+  const out = h.alloc(5) + 1;
+  h.timerSequence = 0xfffffe;
+  assert.equal(api.aster_timer_create(1, 1, 0, out), 0);
+  const last = h.u32(out);
+  assert.equal(last & 0xffffff, 0xffffff);
+  assert.equal(api.aster_timer_destroy(last), 0);
+  assert.equal(api.aster_timer_create(1, 1, 0, out), -11);
+  assert.equal(api.aster_timer_destroy(last), -10);
+});
+test('missed periods coalesce without drifting or advancing the tick cutoff', t => {
+  const { h, api } = setup(t);
+  let now = 0;
+  h.options.clock = () => now;
+  const out = h.alloc(4);
+  assert.equal(api.aster_timer_create(10, 1, 1, out), 0);
+  assert.equal(api.aster_timer_create(39, 0, 2, out), 0);
+  const fired = [];
+  h.event = (type, [, user]) => {
+    if (type === 3) {
+      fired.push(user);
+      if (user === 1) now = 40;
+    }
+  };
+  now = 37;
+  h.tick();
+  assert.deepEqual(fired, [1]);
+  h.tick();
+  assert.deepEqual(fired, [1, 1, 2]);
+});
+test('due timers share a tick and a destroyed peer cannot fire after replacement', t => {
+  const { h, api } = setup(t);
+  let now = 0;
+  h.options.clock = () => now;
+  const out = h.alloc(4);
+  function create(user) {
+    assert.equal(api.aster_timer_create(5, 1, user, out), 0);
+    return h.u32(out);
+  }
+  const first = create(1), second = create(2), third = create(3);
+  const events = [];
+  let replacement;
+  h.event = (type, [id, user]) => {
+    if (type === 3) {
+      events.push([id, user]);
+      if (id === first && !replacement) {
+        assert.equal(api.aster_timer_destroy(second), 0);
+        replacement = create(4);
+        assert.notEqual(replacement, second);
+      }
+    }
+  };
+  now = 5;
+  h.tick();
+  assert.deepEqual(events, [[first, 1], [third, 3]]);
+  events.length = 0;
+  now = 10;
+  h.tick();
+  assert.deepEqual(events, [[first, 1], [replacement, 4], [third, 3]]);
+});
+test('a timer reusing the lowest free slot can cancel a later due timer', t => {
+  const { h, api } = setup(t);
+  let now = 0;
+  h.options.clock = () => now;
+  const out = h.alloc(4);
+  function create(user) {
+    assert.equal(api.aster_timer_create(10, 0, user, out), 0);
+    return h.u32(out);
+  }
+  const a = create(1), b = create(2);
+  assert.equal(api.aster_timer_destroy(a), 0);
+  const c = create(3);
+  assert.notEqual(c, a);
+  const fired = [];
+  h.event = (type, [id]) => {
+    if (type !== 3) return;
+    fired.push(id);
+    if (id === c) assert.equal(api.aster_timer_destroy(b), 0);
+  };
+  now = 10;
+  h.tick();
+  assert.deepEqual(fired, [c]);
+  assert.equal(api.aster_timer_destroy(b), -10);
+});
+test('paused timers coalesce on the first resumed frame and keep their original phase', t => {
+  const { h, api } = setup(t);
+  let now = 0;
+  h.options.clock = () => now;
+  const out = h.alloc(4), events = [];
+  assert.equal(api.aster_timer_create(10, 1, 1, out), 0);
+  assert.equal(api.aster_timer_create(25, 0, 2, out), 0);
+  const oneShot = h.u32(out);
+  h.event = (type, [, user]) => events.push(type === 3 ? user : 'frame');
+  now = 4;
+  h.setPaused(true);
+  now = 37;
+  h.tick();
+  h.setPaused(false);
+  assert.deepEqual(events, []);
+  h.tick();
+  assert.deepEqual(events, [1, 2, 'frame']);
+  assert.equal(api.aster_timer_destroy(oneShot), 0);
+  events.length = 0;
+  now = 39;
+  h.tick();
+  now = 40;
+  h.tick();
+  assert.deepEqual(events, ['frame', 1, 'frame']);
 });
 test('virtual Wi-Fi exposes completed station state without host network calls', t => {
   const { h, api, str, st } = setup(t);
@@ -281,7 +430,12 @@ test('WASM lifecycle dispatches frame, input, timers and pause without bundled A
   h.input({ type: 'key', code: 28, pressed: 1 });
   assert.ok(events.some(e => e[0] === 2));
   assert.ok(events.some(e => e[0] === 4 && e[1] === 28));
-  const timer = h.add('timer', { due: 0, repeat: false, period: 1, user: 99 });
+  let now = 0;
+  h.options.clock = () => now;
+  const out = h.alloc(4);
+  assert.equal(serviceApi(h).aster_timer_create(1, 0, 99, out), 0);
+  const timer = h.u32(out);
+  now = 1;
   h.tick();
   assert.ok(events.some(e => e[0] === 3 && e[1] === timer));
   h.setPaused(true);

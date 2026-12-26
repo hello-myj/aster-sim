@@ -131,6 +131,8 @@ class Host {
     this.phase = 'load';
     this.handles = new Map();
     this.nextHandle = 1;
+    this.timerSequence = 0;
+    this.timerSlots = Array(8).fill(0);
     this.freeBlocks = [];
     this.allocations = new Map();
     this.permissions = new SessionPermissions(this, this.manifest.permissions || []);
@@ -256,8 +258,8 @@ class Host {
     this.u32(p + 4, version);
     return true;
   }
-  add(kind, value, type = 0) {
-    const h = (type | this.nextHandle++) >>> 0;
+  add(kind, value, type = 0, sequence = this.nextHandle++) {
+    const h = (type | sequence) >>> 0;
     this.handles.set(h, { kind, ...value });
     this.metrics.handlePeak = Math.max(this.metrics.handlePeak, this.handles.size);
     return h;
@@ -394,15 +396,46 @@ class Host {
     }
     return this.screenCanvas;
   }
-  present(s) {
-    if (this.rgb565Frames && s.ptr && !s.flags && s.w === this.width && s.h === this.height) {
-      const data = deflateSync(this.bytes(s.ptr, s.w * s.h * 2), { level: 1 });
-      this.pendingPixels = data;
-      this.fit = null;
-      this.presentCount++;
-      this.send({ type: 'frame', codec: 'rgb565-z', width: s.w, height: s.h, data });
-      return 0;
+  send565(pixels) {
+    const data = deflateSync(pixels, { level: 1 });
+    this.pendingPixels = data;
+    this.fit = null;
+    this.presentCount++;
+    this.send({ type: 'frame', codec: 'rgb565-z', width: this.width, height: this.height, data });
+    return 0;
+  }
+  sendPng() {
+    this.presentCount++;
+    this.send({ type: 'frame', data: this.screen.toBuffer('image/png') });
+    return 0;
+  }
+  flushRect(s, src, x, y, w, h, pitch) {
+    if (s.flags) {
+      // Scale-to-fit and platform canvases compose in surface coordinates.
+      this.syncIn(s);
+      from565(s.canvas, src, x, y, w, h, pitch);
+      this.syncOut(s);
+      return this.present(s);
     }
+    // A normal flush writes directly to the last displayed image. It must
+    // neither expose other guest edits nor update the acquired canvas.
+    this.fit = null;
+    if (this.rgb565Frames && s.w === this.width && s.h === this.height) {
+      if (w === this.width && h === this.height && pitch === w) return this.send565(src);
+      const display = this.pendingPixels ? inflateSync(this.pendingPixels) : to565(this.screenCanvas);
+      for (let i = 0; i < h; i++) {
+        const offset = i * pitch * 2;
+        src.copy(display, ((y + i) * this.width + x) * 2, offset, offset + w * 2);
+      }
+      return this.send565(display);
+    }
+    if (!this.presentCount) this.screen.getContext('2d').fillRect(0, 0, this.width, this.height);
+    from565(this.screen, src, x, y, w, h, pitch);
+    return this.sendPng();
+  }
+  present(s) {
+    if (this.rgb565Frames && s.ptr && !s.flags && s.w === this.width && s.h === this.height)
+      return this.send565(this.bytes(s.ptr, s.w * s.h * 2));
     // The composite below replaces the whole screen, including letterbox bars.
     this.pendingPixels = null;
     this.syncIn(s);
@@ -417,9 +450,7 @@ class Host {
       c.drawImage(s.canvas, 0, 0);
       this.fit = null;
     }
-    this.presentCount++;
-    this.send({ type: 'frame', data: this.screen.toBuffer('image/png') });
-    return 0;
+    return this.sendPng();
   }
   mapTouch(x, y) {
     x = Math.max(0, Math.min(this.width - 1, Math.floor(x)));
@@ -506,16 +537,20 @@ class Host {
         return keys.length;
       },
       aster_timer_create: (period, repeat, user, out) => {
-        if (period <= 0) return -1;
+        if (!out || period <= 0 || period > 86400000 || (repeat !== 0 && repeat !== 1))
+          return E.INVALID;
         this.bytes(out, 4);
-        this.u32(
-          out,
-          this.add('timer', { period, repeat, user, due: this.now() + period }, 0x06000000)
-        );
+        const slot = this.timerSlots.indexOf(0);
+        if (this.timerSequence >= 0xffffff || slot < 0) return E.SPACE;
+        const timer = { slot, period, repeat, user, due: this.now() + period };
+        const id = this.add('timer', timer, 0x06000000, ++this.timerSequence);
+        this.timerSlots[slot] = id;
+        this.u32(out, id);
         return 0;
       },
       aster_timer_destroy: h => {
-        this.get(h, 'timer');
+        const timer = this.get(h, 'timer');
+        this.timerSlots[timer.slot] = 0;
         this.handles.delete(h);
         return 0;
       },
@@ -585,16 +620,11 @@ class Host {
           return this.gfxFrame.error;
         }
         const s = this.get(h, 'surface');
-        if (!w || !hh || x < 0 || y < 0 || x + w > s.w || y + hh > s.h || pitch < w) return -1;
-        this.bytes(p, ((hh - 1) * pitch + w) * 2);
-        this.syncIn(s);
-        const temp = createCanvas(w, hh),
-          b = Buffer.alloc(w * hh * 2);
-        for (let i = 0; i < hh; i++) this.bytes(p + i * pitch * 2, w * 2).copy(b, i * w * 2);
-        from565(temp, b);
-        s.canvas.getContext('2d').drawImage(temp, x, y);
-        this.syncOut(s);
-        return this.present(s);
+        if (!p || w <= 0 || hh <= 0 || x < 0 || y < 0 || x + w > s.w || y + hh > s.h || pitch < w)
+          return E.INVALID;
+        const span = ((hh - 1) * pitch + w) * 2;
+        if (span > 0xffffffff) return E.INVALID;
+        return this.flushRect(s, this.bytes(p, span), x, y, w, hh, pitch);
       },
       aster_gfx_exec: (h, ...args) => execGraphics(this, this.get(h, 'surface'), ...args),
       aster_gfx_fonts_pending: () => 0,
@@ -1061,13 +1091,20 @@ class Host {
   tick() {
     if (this.paused || this.exitCode !== null) return;
     this.pcm?.sync();
-    for (const [id, t] of [...this.handles])
-      if (t.kind === 'timer' && this.now() >= t.due) {
-        if (t.repeat) t.due = this.now() + t.period;
-        else this.handles.delete(id);
-        this.event(3, [id, t.user]);
-        if (this.exitCode !== null) return;
-      }
+    // Visit slots in firmware order, with one time sample. An earlier callback
+    // can destroy a later timer before its slot is reached.
+    const now = this.now();
+    for (const id of this.timerSlots) {
+      if (!id) continue;
+      const t = this.handles.get(id);
+      if (now < t.due) continue;
+      // Coalesce missed periods without drifting. A fired one-shot still
+      // owns its handle until the application explicitly destroys it.
+      if (t.repeat) t.due += (Math.floor((now - t.due) / t.period) + 1) * t.period;
+      else t.due = Infinity;
+      this.event(3, [id, t.user]);
+      if (this.exitCode !== null) return;
+    }
     if (this.pumpNetEvent() && this.exitCode !== null) return;
     const started = performance.now();
     try {
@@ -1132,10 +1169,8 @@ class Host {
       this.call('aster_app_pause');
       this.pcm?.sync();
       this.paused = true;
-      this.pauseAt = this.now();
     } else {
-      const elapsed = this.now() - this.pauseAt;
-      for (const t of this.handles.values()) if (t.kind === 'timer') t.due += elapsed;
+      // Only dispatch pauses. Overdue timers coalesce on the first resumed tick.
       this.pcm?.sync();
       this.paused = false;
       this.call('aster_app_resume');
@@ -1164,6 +1199,7 @@ class Host {
         this.http.stop();
         this.network.stop();
         this.closeStorage('fs');
+        this.timerSlots.fill(0);
         this.handles.clear();
         this.send({ type: 'audio', op: 'stop' });
       }

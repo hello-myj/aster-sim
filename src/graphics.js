@@ -93,14 +93,20 @@ function to565(canvas) {
     b.writeUInt16LE(((d[i] >> 3) << 11) | ((d[i + 1] >> 2) << 5) | (d[i + 2] >> 3), i / 2);
   return b;
 }
-function from565(canvas, b) {
+function from565(canvas, b, x = 0, y = 0, w = canvas.width, h = canvas.height, pitch = w) {
   const c = canvas.getContext('2d'),
-    img = c.createImageData(canvas.width, canvas.height);
-  for (let i = 0; i < img.data.length; i += 4) {
-    img.data.set(rgb(b.readUInt16LE(i / 2)), i);
-    img.data[i + 3] = 255;
+    img = c.createImageData(w, h);
+  let i = 0;
+  for (let row = 0; row < h; row++) {
+    for (let j = 0; j < w; j++) {
+      const pixel = b.readUInt16LE((row * pitch + j) * 2);
+      img.data[i++] = Math.round((pixel >>> 11) * 255 / 31);
+      img.data[i++] = Math.round(((pixel >>> 5) & 63) * 255 / 63);
+      img.data[i++] = Math.round((pixel & 31) * 255 / 31);
+      img.data[i++] = 255;
+    }
   }
-  c.putImageData(img, 0, 0);
+  c.putImageData(img, x, y);
 }
 // Match the firmware's native RGB565 coverage and exact nearest sampling.
 function blend565(destination, foreground, alpha) {

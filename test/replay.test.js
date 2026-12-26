@@ -40,8 +40,37 @@ test('replay repeats complete WASM state with a fixed clock, including pause', t
   assert.equal(b.result.status, 0, b.result.stderr);
   assert.deepEqual(a.report.state, b.report.state);
   assert.equal(a.report.replay.steps, 5);
+  assert.equal(a.report.replay.stepMs, 16);
   assert.equal(a.report.state.frame, 3);
   assert.equal(a.report.state.virtualMs, 64);
+});
+test('rational replay uses elapsed frame boundaries and reports the exact rate', t => {
+  const config = scenario({ step_ms: undefined, fps_num: 60, fps_den: 1, frames: 61 });
+  const r = new Replay(config);
+  const times = [];
+  for (let i = 0; i <= 60; i++) r.step({ tick: () => times.push(r.ms) });
+  assert.deepEqual(times.slice(0, 7), [0, 16, 33, 50, 66, 83, 100]);
+  assert.equal(times[60], 1000);
+  const cli = run(t, config);
+  assert.equal(cli.result.status, 0, cli.result.stderr);
+  assert.deepEqual(cli.report.replay, { steps: 61, seed: 42, fpsNum: 60, fpsDen: 1 });
+  assert.equal(cli.report.state.virtualMs, 1000);
+  for (const [num, den] of [[60000, 1001], [24000, 1001], [60000000, 1000000]]) {
+    const rate = new Replay({ ...config, frames: 1000000, fps_num: num, fps_den: den });
+    for (const frame of [1, 599, 60000, 215999, 999999]) {
+      rate.frame = frame;
+      rate.step({ tick() {} });
+      assert.equal(rate.ms, Number(BigInt(frame) * 1000n * BigInt(den) / BigInt(num)));
+    }
+  }
+});
+test('replay rejects ambiguous time bases, invalid fractions and epoch overflow', () => {
+  const config = scenario({ step_ms: undefined, fps_num: 60, fps_den: 1 });
+  for (const overrides of [
+    { step_ms: 16 }, { fps_num: undefined }, { fps_den: undefined }, { fps_num: 59.94 },
+    { fps_num: 0 }, { fps_den: 0 }, { fps_den: -1 }, { fps_den: 1.5 }, { fps_num: 1001 },
+    { fps_den: 61 }, { fps_den: 1000001, fps_num: 1000001 }, { epoch_ms: 8640000000000000 }
+  ]) assert.throws(() => validateReplay({ ...config, ...overrides }), /Replay|replay|fps/);
 });
 test('allocator failure has APP/phase/ABI diagnostics and nonzero exit', t => {
   const a = run(t, scenario({ faults: { allocation_fail_at: 1 } }));

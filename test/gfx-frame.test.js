@@ -98,6 +98,7 @@ test('direct flush, pause and surface destruction cannot bypass a transaction', 
   const f = fixture(),
     id = f.begin();
   f.draw(id);
+  assert.equal(f.api.aster_surface_flush(f.h, 8192, 0, 0, 1, 1, 1), -5);
   assert.equal(f.api.aster_surface_present(f.h), -5);
   assert.equal(f.control(2, id), -5);
   const next = f.begin();
