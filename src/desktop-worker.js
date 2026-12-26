@@ -12,6 +12,7 @@ function nextDeadline(previous, started, fps) {
 function boot(port, options) {
   const fs = require('node:fs'),
     { Host } = require('./host'),
+    { takeLaunch } = require('./launch'),
     { DesktopCatalog } = require('./desktop-catalog');
   let host,
     timer,
@@ -34,11 +35,12 @@ function boot(port, options) {
     send({ type: 'home', error: error?.message });
     port.close();
   }
-  function start(id) {
+  function start(id, launch) {
     const pkg = catalog.find(p => p.manifest.id === id);
     if (!pkg) throw Error('APP not installed: ' + id);
     host = new Host(pkg, {
       ...options,
+      launch,
       catalog,
       send,
       commitInstall: (installed, request) => {
@@ -57,11 +59,15 @@ function boot(port, options) {
       const started = performance.now();
       host.tick();
       if (host.exitCode !== null) {
-        const next = host.switchTo;
         host.stop();
-        host.completeInstall();
+        const next = host.exitCode === 0 && host.switchTo;
         if (next) {
-          start(next);
+          host.completeInstall();
+          const launch = takeLaunch(host, catalog.find(p => p.manifest.id === next));
+          timer = setTimeout(() => {
+            if (finished) return;
+            try { start(next, launch); } catch (e) { home(e); }
+          }, 0);
           return;
         }
         home();

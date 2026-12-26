@@ -1,4 +1,5 @@
 'use strict';
+const { validPermissionChange } = require('./permissions');
 const FEATURES = {
   display: 0,
   touch: 1,
@@ -96,6 +97,9 @@ function validateReplay(value) {
         throw Error('Invalid sensor noise amplitude');
     } else if (e.type === 'pause') {
       if (typeof e.paused !== 'boolean') throw Error('Replay pause needs explicit paused state');
+    } else if (e.type === 'permission') {
+      if (!validPermissionChange(e.app_id, e.permission, e.granted))
+        throw Error('Invalid replay permission event ' + index);
     } else throw Error('Unsupported replay input ' + e.type);
   }
   return value;
@@ -125,7 +129,11 @@ class Replay {
           gyro: [0, 0, 0].map(() => (this.random() * 2 - 1) * event.amplitude)
         };
       if (event.type === 'pause') host.setPaused(event.paused);
-      else host.input(event);
+      else if (event.type === 'permission') {
+        const rc = host.setPermission(event.app_id, event.permission, event.granted);
+        if (rc !== 0)
+          throw Error(`Replay permission rejected at frame ${this.frame}: ${event.app_id} ${event.permission} (${rc})`);
+      } else host.input(event);
     }
     host.tick();
     this.frame++;

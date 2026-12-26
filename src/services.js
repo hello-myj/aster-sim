@@ -1,6 +1,7 @@
 'use strict';
 const { domains, operations } = require('./sdk-compat.json');
 const { pcmCall, PCM_LIMIT } = require('./pcm');
+const { FEATURES } = require('./replay');
 const CORE = 1, PCM = 2, AUDIO = 5, MAJOR = 1, LOG_LIMIT = 256;
 // CORE and PCM use buffer routes. The remaining operations use SDK register wrappers.
 const services = new Map();
@@ -39,6 +40,7 @@ function createServices(host, handlers, E) {
     return p !== 0 && host.memory && host.range(p, n);
   }
   function mask(sid) {
+    if (sid === 17 && (!host.camera || !host.features.has(FEATURES.camera))) return 0;
     if (sid === PCM &&
         (host.options.deviceProfile?.board !== 'osptek-p4-st7102' || !host.features.has(6)))
       return 0;
@@ -92,6 +94,7 @@ function createServices(host, handlers, E) {
     const binding = bindings.get(route >>> 0);
     if (!binding) return E.UNSUPPORTED;
     const { name, argc } = binding;
+    if (sid === 17 && !mask(sid) && name !== 'aster_cam_stream_close') return E.UNSUPPORTED;
     if ((name === 'aster_audio_record' || name === 'aster_audio_capture_open' ||
       name === 'aster_audio_capture_read') && !host.permissions.has('mic')) return E.PERMISSION;
     if (name === 'aster_cam_read' && !host.permissions.has('camera')) return E.PERMISSION;

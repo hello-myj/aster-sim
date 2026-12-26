@@ -253,10 +253,13 @@ test('appmgr catalogs, switches and only virtually removes other APPs', t => {
   assert.equal(h.cstring(info + 8), 'test.other');
   assert.equal(h.u32(info + 140), 1);
   assert.equal(api.aster_appmgr_uninstall(...str('test.app')), -5);
-  assert.equal(api.aster_appmgr_start(...str('test.other')), 0);
-  assert.equal(h.switchTo, 'test.other');
   assert.equal(api.aster_appmgr_uninstall(...str('test.other')), 0);
   assert.equal(api.aster_appmgr_count(), 1);
+  h.options.catalog.push(other);
+  assert.equal(api.aster_appmgr_start(...str('test.other')), 0);
+  assert.equal(h.switchTo, 'test.other');
+  assert.equal(api.aster_appmgr_uninstall(...str('test.other')), -5);
+  assert.equal(api.aster_appmgr_count(), 2);
 });
 test('WASM lifecycle dispatches frame, input, timers and pause without bundled APPs', async t => {
   const h = new Host({

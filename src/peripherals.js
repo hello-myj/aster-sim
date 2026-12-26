@@ -30,6 +30,12 @@ function wavInfo(b) {
   }
   return { duration: rate ? Math.floor((size * 1000) / rate) : 0, size, wav: true, native };
 }
+function stopPlayback(host) {
+  host.audio.state = host.audio.position = 0;
+  for (const h of host.handles.values()) if (h.kind === 'effect') h.voice.stop(0, host.now());
+  host.send({ type: 'audio', op: 'stop' });
+  return 0;
+}
 module.exports = {
   audioFeedback(msg) {
     const a = this.audio;
@@ -80,6 +86,16 @@ module.exports = {
       if (h.kind === 'effect') h.voice.suspend(paused, this.now());
     this.send({ type: 'audio', op: 'effect-suspend', paused });
   },
+  revokeFilePlayback(key) {
+    const a = this.audio;
+    if (!a.area || (key === 'sd' && a.area !== 'sd')) return;
+    if (!a.effectOnly) {
+      this.audioPosition();
+      if (a.state) stopPlayback(this);
+    }
+    // Ignore late feedback for the retired stream. Loaded effects survive.
+    a.session = a.area = undefined;
+  },
   audioHandlers() {
     const enabled = () => this.features.has(6);
     const availableBytes = cap => Math.floor((this.now() - cap.started) * 44100 / 1000) * 4;
@@ -110,11 +126,7 @@ module.exports = {
         if (a.state !== 2) return -12;
         a.state = 1;
       }
-      if (op === 'stop') {
-        a.state = 0;
-        a.position = 0;
-        for (const h of this.handles.values()) if (h.kind === 'effect') h.voice.stop(0, this.now());
-      }
+      if (op === 'stop') return stopPlayback(this);
       if (op === 'pause' || op === 'resume') this.suspendEffects(op === 'pause' || this.paused);
       this.send({ type: 'audio', op });
       return 0;
@@ -182,13 +194,15 @@ module.exports = {
       aster_audio_start_file: (p, n) => {
         if (!enabled()) return -16;
         if (this.pcm || this.capture) return -5;
-        const data = this.readVirtual(p, n),
+        const file = this.virtual(p, n),
+          data = this.readVirtualFile(file),
           info = wavInfo(data);
         if (!info.wav && !(data[0] === 0xff || data.toString('ascii', 0, 3) === 'ID3')) return -3;
         for (const h of this.handles.values()) if (h.kind === 'effect') h.voice.stop(0, this.now());
         this.send({ type: 'audio', op: 'stop' });
         this.audio = {
           session: nextAudioSession++,
+          area: file.area,
           state: 1,
           total: info.duration,
           bytes: info.size,
@@ -362,7 +376,10 @@ module.exports = {
           this.wifi.ssid = '';
         }),
       aster_wifi_reconnect: () => {
-        if (!this.wifi.saved) return -6;
+        if (!this.wifi.saved) {
+          this.permission('wifi');
+          return -6;
+        }
         return operation(4, () => {
           this.wifi.state = 9;
           this.wifi.ssid = this.wifi.saved;

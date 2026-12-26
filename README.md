@@ -14,9 +14,9 @@
 
 | WASM 导入 | 服务 |
 | --- | --- |
-| `env.aster_sys_call` | 核心、系统、应用管理、时钟和定时器 |
+| `env.aster_sys_call` | 核心、系统、应用管理、时钟、定时器、文件关联、应用间消息和输入法 |
 | `env.aster_storage_call` | 文件系统和键值存储 |
-| `env.aster_hw_call` | 传感器、相机、按键和触摸 |
+| `env.aster_hw_call` | 传感器、相机单拍和连续采集、按键和触摸 |
 | `env.aster_gfx_call` | 显示、绘图、图像和图形加速 |
 | `env.aster_media_call` | PCM、音频和播放器 |
 | `env.aster_net_call` | 网络和 Wi-Fi |
@@ -32,7 +32,9 @@
 
 图形加速、设备 APP CLI 和系统播放器调用返回 `ASTER_ENOTSUP`。P4C5 配置提供 [PCM 离线设备模型](docs/continuous-audio.md)，可以检查队列、重采样和音效混合后的实际样本，PCM 主流暂未接入桌面声卡和录屏。用 [3D 基准测试](https://github.com/hello-myj/aster-apps/tree/main/GraphicsBench) 检查软件绘制、场景与分辨率切换，设备加速性能在真机测量。
 
-游戏音效与录屏音轨见[音频说明](docs/continuous-audio.md)。固定输入复测可用[命令行回放](docs/replay.md)。
+游戏音效与录屏音轨见[音频说明](docs/continuous-audio.md)。固定输入复测可用[命令行回放](docs/replay.md)，包括[权限变更和回收](docs/replay-permissions.md)。
+
+桌面与命令行都支持同一应用目录中的前台交接。安装文件浏览器和匹配的处理应用后，可从共享 SD 目录打开卡带或视频。输入法包使用 `input_method = true` 声明角色，请求方和提供方都要声明 `ime`。短消息两端都需要 `ipc`。模拟器在旧实例正常停止后才交付数据，目标被替换时取消交接。相机连续采集只使用显式提供的模拟图像，不访问电脑摄像头。
 
 ## 单独运行 APP
 

@@ -1,9 +1,22 @@
 'use strict';
-const fs = require('node:fs');
 const path = require('node:path');
 module.exports = {
+  closeStorage(key) {
+    for (const [id, entry] of this.handles) {
+      if (entry.kind !== 'file' && entry.kind !== 'dir') continue;
+      if (key === 'sd' && entry.area !== 'sd') continue;
+      this.handles.delete(id);
+      if (entry.fd !== undefined) this.storageFs.closeSync(entry.fd);
+    }
+  },
   storageHandlers() {
     const fs = this.storageFs;
+    const checkedHandle = (h, kind) => {
+      this.permission('fs');
+      const entry = this.get(h, kind);
+      if (entry.area === 'sd') this.permission('sd');
+      return entry;
+    };
     const assetEntries = rel => {
       const prefix = rel ? rel + '/' : '',
         result = new Map();
@@ -50,12 +63,11 @@ module.exports = {
             position: flags & 64 ? fs.fstatSync(fd).size : 0
           };
         }
-        this.u32(out, this.add('file', value, 0x04000000));
+        this.u32(out, this.add('file', { ...value, area: v.area }, 0x04000000));
         return 0;
       },
       aster_fs_read: (h, p, n) => {
-        this.permission('fs');
-        const f = this.get(h, 'file');
+        const f = checkedHandle(h, 'file');
         if (f.mode === 2) return -4;
         const b = this.bytes(p, n);
         const count = f.data
@@ -70,16 +82,14 @@ module.exports = {
         return count;
       },
       aster_fs_write: (h, p, n) => {
-        this.permission('fs');
-        const f = this.get(h, 'file');
+        const f = checkedHandle(h, 'file');
         if (f.mode === 1 || f.data) return -4;
         const count = fs.writeSync(f.fd, this.bytes(p, n), 0, n, f.append ? null : f.position);
         f.position = f.append ? fs.fstatSync(f.fd).size : f.position + count;
         return count;
       },
       aster_fs_seek: (h, offset, whence) => {
-        this.permission('fs');
-        const f = this.get(h, 'file');
+        const f = checkedHandle(h, 'file');
         if (whence > 2 || whence < 0) return -1;
         const base =
           whence === 0
@@ -140,12 +150,11 @@ module.exports = {
                 .readdirSync(v.path, { withFileTypes: true })
                 .map(d => ({ name: d.name, dir: d.isDirectory() }));
         if (v.area === 'assets' && v.rel && !entries.length) return -6;
-        this.u32(out, this.add('dir', { entries, index: 0 }, 0x07000000));
+        this.u32(out, this.add('dir', { area: v.area, entries, index: 0 }, 0x07000000));
         return 0;
       },
       aster_fs_dir_next: (h, p, n, out) => {
-        this.permission('fs');
-        const d = this.get(h, 'dir'),
+        const d = checkedHandle(h, 'dir'),
           item = d.entries[d.index];
         if (!item) return 0;
         this.bytes(out, 4);

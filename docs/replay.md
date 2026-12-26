@@ -27,7 +27,7 @@ node src/cli.js <应用>.ast --replay scenario.json --diagnostics report.json --
 }
 ```
 
-事件类型：`touch`（action 1/2/3）、`key`、`sensor`、`pause`、`sensor-noise`。
+事件支持 `touch`（action 1/2/3）、`key`、`sensor`、`pause`、`sensor-noise` 及[运行时权限调整](replay-permissions.md)。
 
 `storage_bytes` 限制内存存储。`allocation_fail_at` 让第 N 次宿主分配失败。`missing_features` 去掉对应能力位，可用来验证可选功能如何降级。对 `requires` 声明的必需项，缺失会在启动时报告。
 

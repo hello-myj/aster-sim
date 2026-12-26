@@ -24,6 +24,10 @@ function validRelative(p) {
       )
   );
 }
+function validSharedPath(rel) {
+  return validRelative(rel) && !rel.includes('..') && !/^aster(?:\/|$)/i.test(rel);
+}
+
 function parseAbi(value) {
   if (typeof value !== 'string' || !/^[0-9]{1,3}(?:\.[0-9]{1,3}){1,2}$/.test(value))
     throw Error('Invalid ABI');
@@ -44,6 +48,14 @@ function checkManifest(m) {
       m.permissions.some(key => typeof key !== 'string' || !Object.hasOwn(permissions, key)) ||
       new Set(m.permissions).size !== m.permissions.length))
     throw Error('Invalid permissions');
+  if (m.file_types !== undefined && (!Array.isArray(m.file_types) || m.file_types.length > 8 ||
+      new Set(m.file_types).size !== m.file_types.length ||
+      m.file_types.some(t => typeof t !== 'string' || !/^[a-z0-9]{1,12}$/.test(t)) ||
+      (m.file_types.length && (!m.permissions?.includes('fs') || !m.permissions.includes('sd')))))
+    throw Error('Invalid file_types');
+  if (m.input_method !== undefined && (typeof m.input_method !== 'boolean' ||
+      (m.input_method && !m.permissions?.includes('ime'))))
+    throw Error('Invalid input_method');
   // These limits match the fixed-width fields in the firmware package manifest.
   const idLists = [
     ['supported_boards', 39],
@@ -199,4 +211,4 @@ function decodePackage(b, file = 'download.ast', options = {}) {
   checkWasmLifecycle(wasm);
   return { file, manifest, wasm, assets, hasAot };
 }
-module.exports = { loadPackage, decodePackage, checkManifest, checkWasmLifecycle, validRelative };
+module.exports = { loadPackage, decodePackage, checkManifest, checkWasmLifecycle, validRelative, validSharedPath };

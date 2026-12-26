@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "abi": "5.0.0",
-  "sdkCommit": "bed849850d625c9526c4387c5402d5bd115ee144",
+  "sdkCommit": "b09da217d5a5eabcd5dd30422a34a8200bf300f5",
   "imports": [
     "__cxa_allocate_exception",
     "__cxa_begin_catch",
@@ -63,13 +63,13 @@
     "vsprintf"
   ],
   "contractHashes": {
-    "contract/api.json": "fdfd4cb645c6dc7ef3318496b2cb95d48c780e0fc745d284b3e217ef7f2457f7",
+    "contract/api.json": "c270af1fec96733a7918093666aeb73679b62985c45e7eec35f2229c7323ca5f",
     "include/aster/app.h": "e5cfe6001e0f869fe6251732d050d606981f2097ac182b13781031d78cfa543a",
     "include/aster/appmgr.h": "cfccf0091328d3455aba6a6ce93d9d82b0f430b848e33b525888b909943f512d",
-    "include/aster/aster.h": "0653a789fb1b9c978c485129cade249a1190fd8cb6c1506638c49657f36f95eb",
+    "include/aster/aster.h": "21cbc2e5c0d54222a9f8367543182c791e8d57e91a28cd11fb852284eb3e6b5d",
     "include/aster/audio.h": "a862dc4896bb365231efe867926b9c9c5238b26b0b6f3243c40ce59204f27c24",
     "include/aster/audio_stream.h": "ac247e420a6130658f822244e107f764c790ff093477b3f23e1c2df739e16ea1",
-    "include/aster/camera.h": "be15d6b10ecee150507ba7e0a7b9ba5c27d4cef17f2f67c2a3443bf715709885",
+    "include/aster/camera.h": "de4d854673be46c0af293c97ee83b665a8c60d82beaefdc6b43d2c9dab7952c3",
     "include/aster/cli.h": "cb2f5f4b9a5424d2e869b3538d6dfd354ddf17d5122e99d9baf2b8b55452623f",
     "include/aster/display.h": "f33bff0dad648c48cd1d690ba813bb1ebedb253a387f275cf557f4f075a4a31b",
     "include/aster/error.h": "00acab792d65cb804f7c5c689df25320f033dde02110a9b7f5c35c21c0c95f6e",
@@ -84,13 +84,14 @@
     "include/aster/imu.h": "f377d37e90fa83ec65b4dfca99fc642be357b20870e8b17d6bd98f8bb4514c57",
     "include/aster/input.h": "f74b40792d3ff09901003ee67220c293519db23c2721543d17048dbf55b451a7",
     "include/aster/kv.h": "acac78b3d9f07f2ac9d5c14fa5d4080f3ac5567598bbbe4331e5b311e6a09546",
+    "include/aster/launch.h": "e4419d43fe4a79e0be507a29596e1bd5db66b33e1b51d0f6e9a414a9d8e3eb13",
     "include/aster/log.h": "8c5a616cd2d98f4b635592c5d7142c1c810b029868ef39e0cf3f39ace1319e9f",
     "include/aster/mqtt.h": "8b56dce7525b166b24721b982afc9311bd7676c7a37c08201002d97c440ac6a0",
     "include/aster/net.h": "44c0d84cf05d06d339b3dddee02d80c24c14815286ce1dd69177921870bfd84b",
     "include/aster/network.h": "73ce69bbfd8de7c64e21ba25555e0e315bae679b2e56806d3504c6741be3b5b7",
     "include/aster/player.h": "82c2a0862cef80a7547c89bda5c03eaca4c163f34876db2e29cadfac24fc87eb",
     "include/aster/sensor.h": "3062a19b82bb97de24135ebbc943ea64ce29f0d5c6d0b0097eaaebe29303f58f",
-    "include/aster/services.h": "b30874aa7e6c5c2d4910c718dacdb54a9318742d7ebde9d66d9d3ef2f376d672",
+    "include/aster/services.h": "eb5bff4895bce6b1acba7cbce8c9a9cf52597ad9f56f4d208cb8c8c47666c500",
     "include/aster/surface.h": "0e4121bcc4efb41a5e2b2fbd98d2091af5419b49ceb67c988e1234f0ea5d4910",
     "include/aster/system.h": "8b5f15de18309d03c0132976a199786221da2a32433e5dcd5ec6db51585a37d4",
     "include/aster/time.h": "eeacfef105be91753f2aac3fdfa43d71d3dea72d83dc1a677200ba916699b295",
@@ -161,7 +162,9 @@
     "cli": 64,
     "pcm": 128,
     "mic": 256,
-    "camera": 512
+    "camera": 512,
+    "ipc": 1024,
+    "ime": 2048
   },
   "domains": {
     "aster_sys_call": [
@@ -169,14 +172,17 @@
       3,
       4,
       6,
-      12
+      12,
+      16,
+      18
     ],
     "aster_storage_call": [
       8
     ],
     "aster_hw_call": [
       7,
-      15
+      15,
+      17
     ],
     "aster_gfx_call": [
       9,
@@ -228,6 +234,10 @@
     "aster_audio_stream_close": { "route": 327965, "argc": 1 },
     "aster_cam_info": { "route": 459013, "argc": 2 },
     "aster_cam_read": { "route": 459014, "argc": 2 },
+    "aster_cam_stream_open": { "route": 1114369, "argc": 2 },
+    "aster_cam_stream_read": { "route": 1114370, "argc": 4 },
+    "aster_cam_stream_status": { "route": 1114371, "argc": 2 },
+    "aster_cam_stream_close": { "route": 1114372, "argc": 1 },
     "aster_cli_exec": { "route": 196865, "argc": 4 },
     "aster_display_count": { "route": 590092, "argc": 0 },
     "aster_display_get_info": { "route": 590086, "argc": 3 },
@@ -260,6 +270,13 @@
     "aster_kv_set": { "route": 524556, "argc": 4 },
     "aster_kv_get": { "route": 524557, "argc": 4 },
     "aster_kv_delete": { "route": 524558, "argc": 2 },
+    "aster_launch_read": { "route": 1048833, "argc": 2 },
+    "aster_file_handler": { "route": 1048834, "argc": 4 },
+    "aster_file_open": { "route": 1048835, "argc": 4 },
+    "aster_ipc_send": { "route": 1048836, "argc": 4 },
+    "aster_ime_list": { "route": 1179905, "argc": 2 },
+    "aster_ime_request": { "route": 1179906, "argc": 4 },
+    "aster_ime_commit": { "route": 1179907, "argc": 2 },
     "aster_net_info": { "route": 721153, "argc": 2 },
     "aster_net_open": { "route": 721154, "argc": 2 },
     "aster_net_io": { "route": 721156, "argc": 4 },

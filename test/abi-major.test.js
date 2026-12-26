@@ -2,6 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Host } = require('../src/host');
+const { createCanvas } = require('../src/graphics');
+const { FEATURES } = require('../src/replay');
 const { checkManifest, decodePackage } = require('../src/package');
 const { domains, operations } = require('../src/sdk-compat.json');
 const { wasmFixture, packageFixture } = require('./fixtures');
@@ -84,9 +86,9 @@ test('Wasm links six typed domain imports and reads now_ms directly from a real 
   const h = setup(t, wasmFixture(event, 'aster_sys_call')).start();
   const env = h.imports();
   assert.deepEqual(domains, {
-    aster_sys_call: [1, 3, 4, 6, 12],
+    aster_sys_call: [1, 3, 4, 6, 12, 16, 18],
     aster_storage_call: [8],
-    aster_hw_call: [7, 15],
+    aster_hw_call: [7, 15, 17],
     aster_gfx_call: [9, 10, 14],
     aster_media_call: [2, 5],
     aster_net_call: [11, 13]
@@ -128,6 +130,9 @@ test('QUERY validates versions and excludes P4C5 PCM on the generic board', t =>
   const reply = () => [0, 4, 8, 12].map(i => h.u32(29 + i));
   assert.equal(query(1), 0);
   assert.deepEqual(reply(), [1, 0, 0x1e, 256]);
+  assert.equal(query(17), -3);
+  h.camera = createCanvas(2, 1);
+  h.features.add(FEATURES.camera);
   for (const { route } of Object.values(operations)) {
     assert.equal(query(route >>> 16), 0);
     assert.ok(h.u32(37) & (1 << (route & 255)));
@@ -187,6 +192,8 @@ test('all services enforce unused registers and the three graphics argument bloc
   const h = setup(t);
   h.permissions.add('mic');
   h.permissions.add('camera');
+  h.camera = createCanvas(2, 1);
+  h.features.add(FEATURES.camera);
   const env = h.imports(), sys = env.aster_sys_call;
   assert.equal(sys(operations.aster_system_get_abi_version.route, 0, 0, 0, 0, 0), 0x50000);
   assert.equal(sys(operations.aster_app_set_framerate.route, 44, 0, 0, 0, 0), 0);

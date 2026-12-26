@@ -9,11 +9,14 @@ const { Mqtt } = require('./mqtt');
 const { Ws } = require('./ws');
 const { NetAbi } = require('./net');
 const { createServices } = require('./services');
+const { cameraStreamHandlers, closeCameraStream } = require('./camera-stream');
+const { launchHandlers } = require('./launch');
+const { SessionPermissions, validPermissionChange } = require('./permissions');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { createCanvas, textFont, decodeImage, to565, from565, execGraphics } = require('./graphics');
 const { MemoryFS } = require('./memory-fs');
-const { validRelative, checkManifest, checkWasmLifecycle } = require('./package');
+const { validRelative, validSharedPath, checkManifest, checkWasmLifecycle } = require('./package');
 // Public ABI triple is the reviewed contract, single-sourced from the snapshot;
 // the packed form feeds aster_system_get_abi_version (0x00MMmmPP).
 const compat = require('./sdk-compat.json');
@@ -48,7 +51,7 @@ function operationFeature(name) {
       name === 'aster_display_get_info') return FEATURES.display;
   if (name === 'aster_input_touch') return FEATURES.touch;
   if (name === 'aster_input_keys_state') return FEATURES.keyboard;
-  if (name.startsWith('aster_cam_')) return FEATURES.camera;
+  if (name.startsWith('aster_cam_') && name !== 'aster_cam_stream_close') return FEATURES.camera;
   if (name === 'aster_accel_read') return FEATURES.accelerometer;
   if (name === 'aster_gyro_read') return FEATURES.gyroscope;
   if (name.startsWith('aster_fs_') || name.startsWith('aster_kv_')) return FEATURES.filesystem;
@@ -130,7 +133,7 @@ class Host {
     this.nextHandle = 1;
     this.freeBlocks = [];
     this.allocations = new Map();
-    this.permissions = new Set(this.manifest.permissions || []);
+    this.permissions = new SessionPermissions(this, this.manifest.permissions || []);
     this.fps = 30;
     this.frame = 0;
     this.boot = performance.now();
@@ -311,11 +314,42 @@ class Host {
     if (!this.permissions.has(p))
       throw Object.assign(Error('Permission denied'), { code: 'EPERM' });
   }
+  // Trusted simulator control. Never route a guest import or UI input here.
+  // Replay events run between callbacks, including while the VM is paused.
+  setPermission(appId, key, granted) {
+    if (!validPermissionChange(appId, key, granted)) return E.INVALID;
+    if (!this.instance || this.stopped) return E.STATE;
+    if (appId !== this.manifest.id) return E.MISSING;
+    if (!this.permissions.declared.includes(key)) return E.PERMISSION;
+    if (granted) {
+      this.permissions.add(key);
+      return 0;
+    }
+    if (!this.permissions.delete(key)) return 0;
+    if (key === 'fs' || key === 'sd') {
+      this.closeStorage(key);
+      this.revokeFilePlayback(key);
+    } else if (key === 'mic') this.capture = null;
+    else if (key === 'camera') closeCameraStream(this);
+    else if (key === 'pcm') {
+      this.pcm?.sync();
+      this.pcm?.close();
+    } else if (key === 'net') {
+      // Retire public handles before callbacks can report late transitions.
+      // stop() detaches the transports permanently, preventing a later grant.
+      this.netabi.slots.length = 0;
+      this.netEvents?.clear();
+      for (const transport of [this.ws, this.mqtt, this.http, this.network])
+        for (const slot of transport.slots.values()) transport.close(slot);
+    }
+    return 0;
+  }
   virtual(p, n, write = false) {
     this.permission('fs');
     const v = this.string(p, n);
     const match = /^\/(assets|data|cache|music|sd)(?:\/(.*))?$/.exec(v);
-    if (!match || (match[2] && !validRelative(match[2])))
+    const allowed = match?.[1] === 'sd' ? validSharedPath : validRelative;
+    if (!match || (match[2] && !allowed(match[2])))
       throw Object.assign(Error('Invalid sandbox path'), { code: 'EPERM' });
     const [, area, rel = ''] = match;
     if (area === 'sd') this.permission('sd');
@@ -335,7 +369,9 @@ class Host {
     return { area, rel, path: target };
   }
   readVirtual(p, n) {
-    const v = this.virtual(p, n);
+    return this.readVirtualFile(this.virtual(p, n));
+  }
+  readVirtualFile(v) {
     if (v.area === 'assets') {
       const b = this.pkg.assets.get(v.rel);
       if (!b) throw Object.assign(Error('Missing asset'), { code: 'ENOENT' });
@@ -629,6 +665,7 @@ class Host {
       },
       aster_cam_read: (p, n) => {
         if (!this.camera) return -16;
+        if (this.cameraStream) return E.BUSY;
         const b = to565(this.camera);
         if (n < b.length) return -11;
         this.bytes(p, b.length).set(b);
@@ -667,6 +704,8 @@ class Host {
     Object.assign(
       a,
       this.storageHandlers(),
+      cameraStreamHandlers(this),
+      launchHandlers(this, E),
       this.audioHandlers(),
       this.wifiHandlers(),
       this.netabi.handlers()
@@ -688,23 +727,13 @@ class Host {
       this.output(p + 148, app.manifest.category || '', 16, true);
       return 0;
     };
-    a.aster_appmgr_start = (p, n) => {
-      this.permission('appmgr');
-      const id = this.string(p, n);
-      if (id === this.manifest.id) return -5;
-      const app = (this.options.catalog || []).find(a => a.manifest.id === id);
-      if (!app) return E.MISSING;
-      if (this.launchRestriction(app.manifest)) return E.UNSUPPORTED;
-      this.switchTo = id;
-      this.exitCode = 0;
-      return 0;
-    };
     a.aster_appmgr_install = (p, n, r, rn) => {
       this.permission('appmgr');
       this.permission('fs');
       this.permission('kv');
       const program = this.virtual(p, n),
         resources = this.virtual(r, rn);
+      if (this.switchTo || this.stopped) return E.BUSY;
       if (program.area !== 'data' || resources.area !== 'data' || this.pendingInstall) return -4;
       this.pendingInstall = { program: program.path, resources: resources.path };
       const receipt = path.join(
@@ -721,6 +750,7 @@ class Host {
     };
     a.aster_appmgr_uninstall = (p, n) => {
       this.permission('appmgr');
+      if (this.switchTo || this.stopped) return E.BUSY;
       const id = this.string(p, n);
       if (id === this.manifest.id) return -5;
       const list = this.options.catalog || [],
@@ -895,7 +925,8 @@ class Host {
         throw Error('Invalid __aster_event_slot address');
     }
     const rc = this.call('aster_app_init');
-    if (rc < 0) {
+    if (rc !== 0) {
+      this.outgoing = this.switchTo = this.pendingInstall = null;
       this.stop();
       throw Error(`aster_app_init failed: ${rc}`);
     }
@@ -926,6 +957,10 @@ class Host {
       frame: this.frame,
       paused: this.paused,
       virtualMs: this.now(),
+      permissions: {
+        declared: this.permissions.declared,
+        effective: this.permissions.declared.filter(key => this.permissions.has(key))
+      },
       presents: this.presentCount,
       guestBytes: this.memory?.buffer.byteLength || 0,
       guestPeakBytes: this.metrics.guestPeakBytes,
@@ -1122,17 +1157,18 @@ class Host {
         this.call('aster_app_destroy');
       } finally {
         this.pcm?.close();
+        closeCameraStream(this);
         this.capture = null;
         this.ws.stop();
         this.mqtt.stop();
         this.http.stop();
         this.network.stop();
-        for (const h of this.handles.values())
-          if (h.kind === 'file' && h.fd !== undefined) this.storageFs.closeSync(h.fd);
+        this.closeStorage('fs');
         this.handles.clear();
         this.send({ type: 'audio', op: 'stop' });
       }
     }
+    this.stopComplete = true;
   }
 }
 Object.assign(Host.prototype, require('./storage'), require('./libc'), require('./peripherals'));

@@ -3,6 +3,7 @@ const { parentPort: threadPort, workerData: threadData } = require('node:worker_
 function boot(parentPort, workerData) {
   const { loadPackage } = require('./package');
   const { Host } = require('./host');
+  const { takeLaunch } = require('./launch');
   const fs = require('node:fs');
   const { MemoryFS } = require('./memory-fs');
   const { Replay } = require('./replay');
@@ -59,10 +60,16 @@ function boot(parentPort, workerData) {
       if (replay) replay.step(host);
       else host.tick();
       if (host.exitCode !== null && host.switchTo) {
-        const app = host.options.catalog.find(x => x.manifest.id === host.switchTo);
         host.stop();
+        if (!host.switchTo || host.exitCode !== 0) return finish();
         host.completeInstall();
-        start(app);
+        const app = host.options.catalog.find(x => x.manifest.id === host.switchTo);
+        if (!app) throw Error('Missing handoff target');
+        const launch = takeLaunch(host, app);
+        timeout = setTimeout(() => {
+          if (finished) return;
+          try { start(app, launch); } catch (e) { finish(e); }
+        }, 0);
         return;
       }
       if (
@@ -83,11 +90,12 @@ function boot(parentPort, workerData) {
       finish(e);
     }
   }
-  function start(pkg) {
+  function start(pkg, launch) {
     activePkg = pkg;
     const fault = replay?.config.faults || {};
     host = new Host(pkg, {
       ...workerData,
+      launch,
       rgb565Frames: false, // Browser and CLI consumers expect PNG frames.
       memoryStorage,
       catalog,
@@ -112,6 +120,8 @@ function boot(parentPort, workerData) {
   let catalog;
   try {
     catalog = workerData.files.map(file => loadPackage(file, workerData));
+    if (new Set(catalog.map(p => p.manifest.id)).size !== catalog.length)
+      throw Error('Duplicate application ID in catalog');
     start(catalog[0]);
     parentPort.on('message', msg => {
       try {
