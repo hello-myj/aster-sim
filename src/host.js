@@ -427,7 +427,14 @@ class Host {
     from565(this.screen, src, x, y, w, h, pitch);
     return this.sendPng();
   }
-  present(s) {
+  present(s, x = 0, y = 0, w = s.w, h = s.h) {
+    // A direct flush may have put video on the display without changing the
+    // private canvas. Publish only the explicit graphics rect on 1:1 surfaces.
+    if (!s.flags && (w !== s.w || h !== s.h)) {
+      if (!s.ptr) return this.flushRect(s, to565(s.canvas, x, y, w, h), x, y, w, h, w);
+      const span = ((h - 1) * s.w + w) * 2;
+      return this.flushRect(s, this.bytes(s.ptr + 2 * (y * s.w + x), span), x, y, w, h, s.w);
+    }
     if (this.rgb565Frames && s.ptr && !s.flags && s.w === this.width && s.h === this.height)
       return this.send565(this.bytes(s.ptr, s.w * s.h * 2));
     // The composite below replaces the whole screen, including letterbox bars.

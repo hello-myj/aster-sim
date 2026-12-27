@@ -80,6 +80,38 @@ test('frame pacing absorbs timer jitter and restarts after suspension or FPS cha
 });
 
 for (const rgb565 of [false, true]) {
+  for (const acquired of [false, true]) {
+    test(`explicit graphics damage preserves a direct frame (rgb565=${rgb565}, acquired=${acquired})`, () => {
+      const { host, surface, frames, pixels } = fixture(6, 5, undefined, rgb565);
+      host.heap = 4096;
+      const api = serviceApi(host);
+      const handle = host.add('surface', {
+        ...surface, ptr: acquired ? surface.ptr : 0, canvas: createCanvas(6, 5)
+      });
+      const cmd = host.alloc(24), movie = host.alloc(12);
+      const block = (x, y, w, h, color) => {
+        [1, x | y << 16, w | h << 16, color, 0, 0].forEach((v, i) => host.u32(cmd + 4 * i, v));
+        assert.equal(api.aster_gfx_exec(handle, cmd, 1, 0, 0, x, y, w, h), 1);
+      };
+      block(0, 0, 6, 5, 0x001f);
+      host.bytes(movie, 12).fill(Buffer.from([0, 248]));
+      assert.equal(api.aster_surface_flush(handle, movie, 1, 1, 3, 2, 3), 0);
+      if (acquired) pixels.writeUInt16LE(0xffff, 0);
+      block(2, 3, 2, 2, 0x07e0);
+      const visible = to565(host.screen);
+      assert.equal(visible.readUInt16LE(0), 0x001f);
+      for (let y = 1; y < 5; y++) for (let x = 0; x < 6; x++) {
+        const expected = y < 3 && x >= 1 && x < 4 ? 0xf800 :
+          y >= 3 && x >= 2 && x < 4 ? 0x07e0 : 0x001f;
+        assert.equal(visible.readUInt16LE(2 * (y * 6 + x)), expected);
+      }
+      assert.equal(host.presentCount, 3);
+      if (rgb565) assert.deepEqual(inflateSync(frames[2].data), visible);
+      assert.equal(api.aster_surface_present(handle), 0);
+      assert.equal(to565(host.screen).readUInt16LE(14), 0x001f);
+    });
+  }
+
   test(`direct flush patches only the display, preserving the private canvas (rgb565=${rgb565})`, () => {
     const { host, surface, frames, pixels } = fixture(4, 4, undefined, rgb565);
     host.heap = 4096;

@@ -86,9 +86,9 @@ function decodeImage(bytes, cw, ch) {
   canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
   return { canvas, width: image.width, height: image.height };
 }
-function to565(canvas) {
-  const d = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-  const b = Buffer.alloc(canvas.width * canvas.height * 2);
+function to565(canvas, x = 0, y = 0, width = canvas.width, height = canvas.height) {
+  const d = canvas.getContext('2d').getImageData(x, y, width, height).data;
+  const b = Buffer.alloc(width * height * 2);
   for (let i = 0; i < d.length; i += 4)
     b.writeUInt16LE(((d[i] >> 3) << 11) | ((d[i + 1] >> 2) << 5) | (d[i + 2] >> 3), i / 2);
   return b;
@@ -411,7 +411,7 @@ function execGraphics(host, s, ptr, n, arena, arenaLen, px, py, pw, ph) {
   }
   if (!f) {
     host.syncOut(s);
-    if (pw && ph) host.present(s);
+    if (pw && ph) host.present(s, px, py, pw, ph);
   }
   return n;
 }
