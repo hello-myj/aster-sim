@@ -1,8 +1,8 @@
 # Python 系统模拟器
 
-当前使用 [ABI 5.0.0](../src/sdk-compat.json) 和 [SDK 5.0.2](https://github.com/hello-myj/aster-sdk/releases/tag/sdk-v5.0.2)。[模拟器 1.2.0 的发行说明](../release/NOTES.md)记录早期 ABI 4.7 便携包。该包无法加载 ABI 5 应用。调试有独立资源的游戏时，使用与该 AST 同一版的资源目录；从其他板复制的素材可能与本次构建的屏幕布局不同。
+当前使用 [ABI 5.0.0](../src/sdk-compat.json) 和 [SDK 5.0.3](https://github.com/hello-myj/aster-sdk/releases/tag/sdk-v5.0.3)。[模拟器 1.2.0 的发行说明](../release/NOTES.md)记录早期 ABI 4.7 便携包。该包无法加载 ABI 5 应用。调试有独立资源的游戏时，使用与该 AST 同一版的资源目录；从其他板复制的素材可能与本次构建的屏幕布局不同。
 
-请从源码构建。将 `aster-sim` 和 [aster-firmware 5.0.0](https://github.com/hello-myj/aster-firmware/tree/firmware-v5.0.0) 放在同一父目录，下面命令均从 `aster-sim` 根目录运行。
+请从源码构建。将 `aster-sim` 和 [aster-firmware 5.0.1](https://github.com/hello-myj/aster-firmware/tree/firmware-v5.0.1) 放在同一父目录，下面命令均从 `aster-sim` 根目录运行。
 
 此入口使用 PySide6 原生窗口，不启动网页服务器或 WebView。Launcher、卡片动画、手势、下拉设置、Wi-Fi 设置页、启动画面和首次开机进度页直接编译固件 C/LVGL 源码，通过 `aster_device`、`aster_os`、`aster_services` 端口接入桌面。APP 继续由已有 Node/WASM 运行时执行，独立进程异常或超时后可返回桌面。APP 文本读取虚拟 SD 卡上的 CPFONT v4，与设备使用相同字形、整数宽度和基线。
 
@@ -70,7 +70,7 @@ aster sim --profile osptek-p4
 
 ## 命令行快速调试
 
-将 SDK 5.0.2 的 `aster` 加入 PATH 后，可使用 `ASTER_SIM_ROOT` 从其他工作目录启动模拟器。传入已编译工程目录时，先查找 `dist/<CPU>/<profile>/<id>.ast`，再查找 `dist/<CPU>/<id>.ast`，并自动导入包旁的 `resources` 目录。以下示例假定相邻应用仓库内的多人版已按对应目标构建。
+将 SDK 5.0.3 的 `aster` 加入 PATH 后，可使用 `ASTER_SIM_ROOT` 从其他工作目录启动模拟器。传入已编译工程目录时，先查找 `dist/<CPU>/<profile>/<id>.ast`，再查找 `dist/<CPU>/<id>.ast`，并自动导入包旁的 `resources` 目录。以下示例假定相邻应用仓库内的多人版已按对应目标构建。
 
 ```powershell
 $env:ASTER_SIM_ROOT = (Get-Location).Path

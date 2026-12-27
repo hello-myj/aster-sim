@@ -4,7 +4,7 @@
 
 ## 启动系统
 
-当前源码只运行 ABI 5.0 的应用。使用 [SDK 5.0.2](https://github.com/hello-myj/aster-sdk/releases/tag/sdk-v5.0.2) 和配套的 [固件 5.0.0 源码](https://github.com/hello-myj/aster-firmware/tree/firmware-v5.0.0)。此前由 SDK 5.0.x 构建的 ABI 5 应用可继续使用，从 4.x 迁移时须重新编译。WASM 通过六个功能域调用 Aster 服务，原有的 libc 导入仍可使用。已发布的 [模拟器 1.2.0](https://github.com/hello-myj/aster-sim/releases/tag/sim-v1.2.0) 使用旧版 ABI，无法运行这些应用。
+当前源码只运行 ABI 5.0 的应用。使用 [SDK 5.0.3](https://github.com/hello-myj/aster-sdk/releases/tag/sdk-v5.0.3) 和配套的 [固件 5.0.1 源码](https://github.com/hello-myj/aster-firmware/tree/firmware-v5.0.1)。此前由 SDK 5.0.x 构建的 ABI 5 应用可继续使用，从 4.x 迁移时须重新编译。WASM 通过六个功能域调用 Aster 服务，原有的 libc 导入仍可使用。已发布的 [模拟器 1.2.0](https://github.com/hello-myj/aster-sim/releases/tag/sim-v1.2.0) 使用旧版 ABI，无法运行这些应用。
 
 应用清单须同时声明 `abi.min` 和 `abi.target`，例如 `{"min":"5.0","target":"5.0.0"}`。两者须与模拟器同主版本，最低版本不能高于目标版本或模拟器版本。加载器在实例化前拒绝 WASM `start` 节和隐式初始化函数导出 `__post_instantiate`、`__wasm_call_ctors`。
 
@@ -23,7 +23,7 @@
 
 ## 通过 SDK 打开桌面
 
-目前使用[验证过的 ABI 5 源码](https://github.com/hello-myj/aster-sim/tree/fd04d322ab03a30a9b6b9460622ce92d115fd5c6)，暂无匹配该 ABI 的桌面模拟器二进制发行包。按[桌面构建说明](desktop/README.md)准备原生核心和依赖。将 `ASTER_SIM_ROOT` 指向受信任的模拟器仓库根目录。SDK 5.0.2 会检查 [SDK 契约快照](src/sdk-compat.json) 中的 ABI，然后通过本机 Node.js 启动桌面。
+目前使用[验证过的 ABI 5 源码](https://github.com/hello-myj/aster-sim/tree/fd04d322ab03a30a9b6b9460622ce92d115fd5c6)，暂无匹配该 ABI 的桌面模拟器二进制发行包。按[桌面构建说明](desktop/README.md)准备原生核心和依赖。将 `ASTER_SIM_ROOT` 指向受信任的模拟器仓库根目录。SDK 5.0.3 会检查 [SDK 契约快照](src/sdk-compat.json) 中的 ABI，然后通过本机 Node.js 启动桌面。
 
 以下命令在模拟器仓库根目录运行，假定 `aster` 已加入 PATH，`../my-app` 已编译成对应架构的应用包。
 
