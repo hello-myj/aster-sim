@@ -21,7 +21,7 @@ function boot(port, options) {
   const registry = new DesktopCatalog(options.state),
     catalog = registry.list();
   const send = m => port.postMessage(m);
-  const announce = () => send({ type: 'catalog', apps: registry.list().map(p => p.manifest) });
+  const announce = () => send({ type: 'catalog', apps: registry.snapshot() });
   function home(error) {
     if (finished) return;
     finished = true;

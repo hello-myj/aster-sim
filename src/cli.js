@@ -39,7 +39,7 @@ Usage: aster-sim APP.ast [--resolution 240x320] [options]
   --pubkey FILE          Ed25519 public key for signed .ast
   --version              Show simulator and supported SDK contract version
   --help                 Show help
-Only WASM is executed; any native AOT payload in .ast is ignored.
+Only WASM is executed. Board profiles may inspect the AOT memory layout for diagnostics.
 `;
 function parse(argv) {
   const opts = { scale: 2, port: 0, watchdog: 10, files: [] };
@@ -322,7 +322,7 @@ async function main(opts) {
       if (sdInputs) provenance.sdInputs = sdInputs;
       info = { ...ready, scale: opts.scale, wifi: !!opts.wifi };
       console.log(
-        `Running ${msg.manifest.id}: ${msg.width}x${msg.height}, WASM (AOT ${msg.hasAot ? 'ignored' : 'absent'})`
+        `Running ${msg.manifest.id}: ${msg.width}x${msg.height}, WASM (AOT ${msg.hasAot ? 'not executed' : 'absent'})`
       );
     }
     if (msg.type === 'log') console.log(`[${msg.ms}ms/${msg.level}] ${msg.message}`);

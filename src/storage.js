@@ -1,6 +1,62 @@
 'use strict';
+const disk = require('node:fs');
 const path = require('node:path');
+const { validAppId } = require('./package');
+const { checkId, inspect, child, ensureDir } = require('./profile-storage');
+const KEY_MAX = 48, VALUE_MAX = 65536;
+
+function invalidKey() {
+  throw Object.assign(Error('Invalid KV key'), { code: 'EINVAL' });
+}
+
 module.exports = {
+  initStorage(profile) {
+    const fs = this.storageFs, id = this.manifest.id;
+    if (fs === disk) {
+      checkId(id);
+      fs.mkdirSync(profile, { recursive: true });
+      inspect(profile, true);
+    } else if (!validAppId(id)) throw Error('Invalid APP ID');
+    const dir = fs === disk ? ensureDir : (parent, name) => {
+      const file = path.join(parent, name);
+      fs.mkdirSync(file, { recursive: true });
+      return file;
+    };
+    this.root = dir(profile, id);
+    for (const area of ['data', 'cache', 'kv']) dir(this.root, area);
+    this.shared = dir(profile, 'shared');
+    for (const area of ['sd', 'music']) dir(this.shared, area);
+  },
+  kvPath(key) {
+    // Hex encodes the original bytes, including punctuation and non-UTF8 keys.
+    const name = key.toString('hex'), dir = path.join(this.root, 'kv');
+    if (this.storageFs === disk) {
+      const profile = path.dirname(this.root);
+      inspect(profile, true);
+      const app = child(profile, path.basename(this.root));
+      if (!app || !child(app, 'kv'))
+        throw Object.assign(Error('Missing KV directory'), { code: 'ENOENT' });
+      // Hex names have no case-folding collisions. Check the one file,
+      // without enumerating the entire key store for every read.
+      inspect(path.join(dir, name), false, true);
+    }
+    return path.join(dir, name);
+  },
+  writeKv(key, bytes) {
+    const fs = this.storageFs, file = this.kvPath(key);
+    // MemoryFS reserves capacity before replacing a node. A temporary
+    // sibling would charge the old value twice on an equal-size update.
+    if (fs !== disk) return fs.writeFileSync(file, bytes);
+    const tmp = file + '.tmp';
+    inspect(tmp, false, true);
+    fs.writeFileSync(tmp, bytes);
+    fs.renameSync(tmp, file);
+  },
+  installReceipt(result) {
+    const bytes = Buffer.alloc(4);
+    bytes.writeInt32LE(result);
+    this.writeKv(Buffer.from('store.install.result'), bytes);
+  },
   closeStorage(key) {
     for (const [id, entry] of this.handles) {
       if (entry.kind !== 'file' && entry.kind !== 'dir') continue;
@@ -27,12 +83,18 @@ module.exports = {
         }
       return [...result].map(([name, dir]) => ({ name, dir }));
     };
-    const keyPath = (p, n) => {
+    const key = (p, n) => {
       this.permission('kv');
-      const k = this.string(p, n);
-      if (!n || n > 63 || !/^[\x20-\x7e]+$/.test(k))
-        throw Object.assign(Error('Invalid KV key'), { code: 'EINVAL' });
-      return path.join(this.root, 'kv', Buffer.from(k).toString('hex'));
+      if (!p) invalidKey();
+      if (n === -1) {
+        p >>>= 0;
+        n = this.buffer().subarray(p, p + KEY_MAX + 1).indexOf(0);
+      }
+      if (n < 1 || n > KEY_MAX) invalidKey();
+      const bytes = this.bytes(p, n);
+      if (bytes.includes(0) || bytes.includes('/') || bytes.includes('\\') || bytes.includes(':') ||
+          bytes.includes('..') || (n === 1 && bytes[0] === 46)) invalidKey();
+      return bytes;
     };
     return {
       aster_fs_open: (p, n, flags, out) => {
@@ -171,21 +233,34 @@ module.exports = {
         return 0;
       },
       aster_kv_set: (p, n, v, len) => {
-        const file = keyPath(p, n),
-          b = Buffer.from(this.bytes(v, len));
-        if (len > 65536) return -11;
-        fs.writeFileSync(file + '.tmp', b);
-        fs.renameSync(file + '.tmp', file);
+        const k = key(p, n);
+        if (len < 0 || len > VALUE_MAX || (len && !v)) return -1;
+        this.writeKv(k, len ? this.bytes(v, len) : Buffer.alloc(0));
         return 0;
       },
       aster_kv_get: (p, n, out, cap) => {
-        const b = fs.readFileSync(keyPath(p, n));
-        if (cap < b.length) return -11;
-        this.bytes(out, b.length).set(b);
-        return b.length;
+        const k = key(p, n);
+        if (cap && (!out || !this.range(out, cap))) return -1;
+        const file = this.kvPath(k), stat = fs.statSync(file);
+        if (stat.isDirectory() || stat.size > 0x7fffffff) return -7;
+        const want = Math.min(cap, stat.size);
+        if (want) {
+          const dest = this.bytes(out, want), fd = fs.openSync(file, fs.constants.O_RDONLY);
+          try {
+            if (fs.readSync(fd, dest, 0, want, 0) !== want) return -7;
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+        return stat.size;
       },
       aster_kv_delete: (p, n) => {
-        fs.unlinkSync(keyPath(p, n));
+        const k = key(p, n);
+        try {
+          fs.unlinkSync(this.kvPath(k));
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
         return 0;
       }
     };

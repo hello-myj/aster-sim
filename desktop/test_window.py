@@ -41,6 +41,25 @@ def pump(seconds):
 
 
 class WindowTests(unittest.TestCase):
+    def test_uninstall_requires_a_current_desktop_confirmation(self):
+        sent, errors = [], []
+        app = {'id': 'test.app', 'desktopGeneration': 'a' * 24}
+        window = SimpleNamespace(catalog=[app], catalog_generation=12, active=None,
+                                 import_busy=False, send_bridge=sent.append, error=errors.append)
+        Window.request_uninstall(window, 'test.app', False)
+        Window.request_uninstall(window, '12\ttest.app', True)
+        self.assertEqual(sent, [
+            {'type': 'uninstall', 'id': 'test.app', 'generation': 'a' * 24, 'purgeData': purge}
+            for purge in (False, True)
+        ])
+        sent.clear()
+        for value in ('test.app', '11\ttest.app', '12\ttest', '12\tTEST.APP'):
+            Window.request_uninstall(window, value, True)
+        window.active = app
+        Window.request_uninstall(window, '12\ttest.app', True)
+        self.assertFalse(sent)
+        self.assertEqual(len(errors), 5)
+
     def test_physical_profile_names_and_legacy_aliases(self):
         from main import PROFILES
 

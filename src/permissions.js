@@ -1,10 +1,10 @@
 'use strict';
 const { permissions } = require('./sdk-compat.json');
 const { revokeLaunch } = require('./launch');
+const { validAppId } = require('./package');
 
 function validPermissionChange(appId, key, granted) {
-  return typeof appId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(appId) &&
-    !appId.includes('..') && typeof key === 'string' && Object.hasOwn(permissions, key) &&
+  return validAppId(appId) && typeof key === 'string' && Object.hasOwn(permissions, key) &&
     typeof granted === 'boolean';
 }
 

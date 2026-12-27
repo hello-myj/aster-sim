@@ -52,9 +52,11 @@ int main(int argc, char **argv)
             if (sscanf(line + 1, "%d%d%d%d", &a, &x, &y, &s) == 4 && a >= 1 && a <= 3 && x >= 0 &&
                 x < (int)w && y >= 0 && y < (int)h && s >= 0 && s < 5)
                 desktop_touch(a, x, y, s);
-        } else if (line[0] == 'C')
-            desktop_catalog_clear();
-        else if (line[0] == 'A') {
+        } else if (line[0] == 'C') {
+            unsigned generation = 0;
+            sscanf(line + 1, "%u", &generation);
+            desktop_catalog_clear(generation);
+        } else if (line[0] == 'A') {
             char *fields[5], *p = line + 2;
             int valid = 1;
             for (int i = 0; i < 5; i++) {

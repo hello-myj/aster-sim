@@ -3,30 +3,59 @@ const fs = require('node:fs'),
   path = require('node:path'),
   crypto = require('node:crypto');
 const { loadPackage, validRelative } = require('./package');
+const { checkId, inspect, child, ensureDir } = require('./profile-storage');
+
+// Only assets and explicitly confirmed private subtrees are recursive. Collect
+// and validate every child before changing the index or removing anything.
+function planTree(dir, plan) {
+  if (!dir) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    inspect(file, entry.isDirectory());
+    if (entry.isDirectory()) planTree(file, plan);
+    else plan.push([file, false]);
+  }
+  plan.push([dir, true]);
+}
 
 class DesktopCatalog {
   constructor(state) {
     this.state = path.resolve(state);
-    this.root = path.join(this.state, 'installed');
+    fs.mkdirSync(this.state, { recursive: true });
+    inspect(this.state, true);
+    this.root = ensureDir(this.state, 'installed');
     this.index = path.join(this.state, 'registry.json');
-    fs.mkdirSync(this.root, { recursive: true });
-    this.entries = fs.existsSync(this.index) ? JSON.parse(fs.readFileSync(this.index, 'utf8')) : [];
+    this.entries = child(this.state, 'registry.json', false)
+      ? JSON.parse(fs.readFileSync(this.index, 'utf8')) : [];
     if (!Array.isArray(this.entries)) throw Error('Invalid desktop registry');
+    const ids = new Set();
+    for (const entry of this.entries) {
+      this.generation(entry);
+      const key = entry.id.toLowerCase();
+      if (ids.has(key)) throw Error('Duplicate desktop APP ID');
+      ids.add(key);
+    }
   }
   generation(entry) {
-    if (
-      !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(entry.id) ||
-      entry.id.includes('..') ||
-      !/^[a-f0-9]{24}$/.test(entry.generation)
-    )
+    checkId(entry?.id);
+    if (typeof entry.generation !== 'string' || !/^[a-f0-9]{24}$/.test(entry.generation))
       throw Error('Invalid registry entry');
     return path.join(this.root, entry.id, entry.generation);
   }
+  snapshot() {
+    return this.list().map((pkg, i) => ({
+      ...pkg.manifest, desktopGeneration: this.entries[i].generation
+    }));
+  }
   list() {
     return this.entries.map(e => {
-      const dir = this.generation(e),
-        pkg = loadPackage(path.join(dir, 'app.wasm'));
-      this.readAssets(path.join(dir, 'assets'), pkg.assets);
+      const app = child(this.root, e.id), dir = app && child(app, e.generation);
+      if (!dir || !child(dir, 'manifest.json', false) || !child(dir, 'app.wasm', false))
+        throw Error('Incomplete desktop generation');
+      const pkg = loadPackage(path.join(dir, 'app.wasm'));
+      if (pkg.manifest.id !== e.id) throw Error('Desktop manifest ID mismatch');
+      const assets = child(dir, 'assets');
+      if (assets) this.readAssets(assets, pkg.assets);
       return pkg;
     });
   }
@@ -68,7 +97,10 @@ class DesktopCatalog {
     };
     const entry = { id: pkg.manifest.id, generation: crypto.randomBytes(12).toString('hex') },
       dir = this.generation(entry);
-    fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+    child(this.state, entry.id);
+    ensureDir(this.root, entry.id);
+    fs.mkdirSync(dir);
+    fs.mkdirSync(path.join(dir, 'assets'));
     write(path.join(dir, 'app.wasm'), pkg.wasm, 'app.wasm');
     write(path.join(dir, 'manifest.json'), manifest, 'manifest.json');
     for (const [name, data] of pkg.assets) {
@@ -88,17 +120,20 @@ class DesktopCatalog {
     this.exportIcons();
   }
   writeIndex(entries) {
-    const temp = this.index + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify(entries));
+    const temp = this.index + '.' + crypto.randomBytes(12).toString('hex') + '.tmp';
+    fs.writeFileSync(temp, JSON.stringify(entries), { flag: 'wx' });
     fs.renameSync(temp, this.index);
     this.entries = entries;
   }
   exportIcons() {
     for (const entry of this.entries) {
-      const source = path.join(this.generation(entry), 'icon.bin'),
-        dir = path.join(this.state, 'shared/sd/aster/apps', entry.id);
-      fs.mkdirSync(dir, { recursive: true });
-      if (fs.existsSync(source)) fs.copyFileSync(source, path.join(dir, 'icon.bin'));
+      const app = child(this.root, entry.id), generation = app && child(app, entry.generation);
+      const source = generation && child(generation, 'icon.bin', false);
+      if (!source) continue;
+      let dir = this.state;
+      for (const name of ['shared', 'sd', 'aster', 'apps', entry.id]) dir = ensureDir(dir, name);
+      const dest = child(dir, 'icon.bin', false) || path.join(dir, 'icon.bin');
+      fs.copyFileSync(source, dest);
     }
   }
   import(file, resources, progress = () => {}) {
@@ -113,9 +148,49 @@ class DesktopCatalog {
     this.commit(pkg, fs.readFileSync(file), progress);
     return pkg.manifest.id;
   }
-  uninstall(id) {
-    if (!this.entries.some(e => e.id === id)) throw Error('APP not installed');
+  uninstall(id, { purgeData = false, generation } = {}) {
+    checkId(id);
+    const current = this.entries.find(e => e.id === id);
+    if (!current) throw Error('APP not installed');
+    if (typeof purgeData !== 'boolean' || (purgeData && !generation) ||
+        (generation !== undefined && generation !== current.generation))
+      throw Error('APP changed; confirm again');
+    inspect(this.state, true);
+    inspect(this.root, true);
+    const app = child(this.root, id), plan = [];
+    if (!app || !child(app, current.generation)) throw Error('Missing desktop generation');
+    // Updates leave old generations behind. Never delete the whole app
+    // directory: other folders or files in it are not ours to remove.
+    for (const name of fs.readdirSync(app)) {
+      if (!/^[a-f0-9]{24}$/.test(name)) continue;
+      const dir = child(app, name), manifest = child(dir, 'manifest.json', false);
+      const wasm = child(dir, 'app.wasm', false);
+      if (!manifest || !wasm || JSON.parse(fs.readFileSync(manifest, 'utf8')).id !== id) {
+        if (name === current.generation) throw Error('Invalid desktop generation');
+        continue;
+      }
+      planTree(child(dir, 'assets'), plan);
+      const icon = child(dir, 'icon.bin', false);
+      if (icon) plan.push([icon, false]);
+      plan.push([wasm, false], [manifest, false], [dir, true]);
+    }
+    plan.push([app, true]);
+    if (purgeData) {
+      const data = child(this.state, id);
+      if (data) {
+        for (const area of ['data', 'cache', 'kv']) planTree(child(data, area), plan);
+        plan.push([data, true]);
+      }
+    }
+    if (!child(this.state, 'registry.json', false) ||
+        JSON.stringify(JSON.parse(fs.readFileSync(this.index, 'utf8'))) !== JSON.stringify(this.entries))
+      throw Error('Catalog changed; confirm again');
     this.writeIndex(this.entries.filter(e => e.id !== id));
+    for (const [file, directory] of plan) {
+      inspect(file, directory);
+      if (!directory) fs.unlinkSync(file);
+      else if (!fs.readdirSync(file).length) fs.rmdirSync(file);
+    }
   }
 }
 module.exports = { DesktopCatalog };

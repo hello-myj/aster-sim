@@ -3,6 +3,7 @@
 #include "aster_device.h"
 #include "aster_os.h"
 #include "aster_services.h"
+#include <aster/error.h>
 #include "aster_port_util.h"
 #include "ui_lvgl.h"
 #include "launcher.h"
@@ -36,6 +37,7 @@ static aster_touch_evt_t touches[32];
 static unsigned touch_n;
 static aster_service_app_t records[64];
 static unsigned record_n;
+static uint32_t catalog_generation;
 static void (*registry_cb)(void);
 static uint16_t *glass, *wire;
 
@@ -313,9 +315,10 @@ static int kv_set(const char *id, const char *key, const void *data, size_t n)
     return ok && !r ? 0 : -EIO;
 }
 
-void desktop_catalog_clear(void)
+void desktop_catalog_clear(uint32_t generation)
 {
     record_n = 0;
+    catalog_generation = generation;
 }
 
 void desktop_catalog_add(const char *id, const char *name, const char *desc, const char *version,
@@ -330,6 +333,9 @@ void desktop_catalog_add(const char *id, const char *name, const char *desc, con
     snprintf(r->description, sizeof(r->description), "%s", desc);
     snprintf(r->version, sizeof(r->version), "%s", version);
     snprintf(r->category, sizeof(r->category), "%s", category);
+#if ASTER_SERVICES_API_VERSION >= 2
+    r->generation = catalog_generation;
+#endif
     r->has_icon = true;
 }
 
@@ -365,11 +371,25 @@ static void files_lock(void)
 {
 }
 
+#if ASTER_SERVICES_API_VERSION >= 2
+/* Flux only sets purge_data after its separate destructive confirmation. */
+static int uninstall(const char *id, bool purge_data, uint32_t generation)
+{
+    aster_service_app_t app;
+    if (app_active || !generation || !app_find(id, &app) || generation != app.generation)
+        return ASTER_ESTATE;
+    char value[96];
+    snprintf(value, sizeof(value), "%lu\t%s", (unsigned long)generation, id);
+    desktop_event(purge_data ? "purge" : "uninstall", value);
+    return 0;
+}
+#else
 static int uninstall(const char *id)
 {
     desktop_event("uninstall", id);
     return 0;
 }
+#endif
 
 static int launch(const char *id)
 {

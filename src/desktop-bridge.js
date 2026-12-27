@@ -17,7 +17,7 @@ const send = m =>
   );
 const announce = () => {
   registry = new DesktopCatalog(options.state);
-  send({ type: 'catalog', apps: registry.list().map(p => p.manifest) });
+  send({ type: 'catalog', apps: registry.snapshot() });
 };
 async function home() {
   const old = worker;
@@ -88,8 +88,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       } else if (m.type === 'uninstall') {
         if (worker) throw Error('Return home before uninstalling');
         registry = new DesktopCatalog(options.state);
-        registry.uninstall(m.id);
-        announce();
+        try {
+          registry.uninstall(m.id, { purgeData: m.purgeData, generation: m.generation });
+        } finally {
+          announce();
+        }
+        send({ type: 'uninstalled', id: m.id, purgeData: m.purgeData === true });
       } else if (m.type === 'start') start(m.id);
       else if (m.type === 'home') await home();
       else if (m.type === 'quit') {

@@ -49,3 +49,24 @@ node src/cli.js viewer.ast --profile osptek-p4 --sd-file video/demo.h264=./demo.
 `storage_bytes` 限制内存存储。`allocation_fail_at` 让第 N 次宿主分配失败。`missing_features` 去掉对应能力位，可用来验证可选功能如何降级。对 `requires` 声明的必需项，缺失会在启动时报告。
 
 诊断 JSON 包含应用 ID、Trap、内存、句柄和帧回调耗时。同一 Node、同一模拟器和同一场景下，状态哈希应一致。耗时字段会变化。
+
+## 按板型排查画布内存
+
+```bash
+node src/cli.js app.ast --profile osptek-p4 --headless --frames 1 --diagnostics report.json
+```
+
+`diagnostics.memoryBudget` 以字节为单位，记录当前板型对应用堆的估算。指定分辨率只影响显示尺寸，选择 `--profile` 才会应用对应的板型规则。
+
+| 字段 | 含义 |
+| --- | --- |
+| `policy` | `esp-idf` 为 P4/S31，`zephyr` 为两种 S3 板，`simulator` 为通用模拟 |
+| `initialBytes` / `maxBytes` | 初始预算和清单声明的线性内存上限。未声明上限时后者为 `null` |
+| `requestedHeapBytes` / `effectiveHeapBytes` | 清单申请值及可用于画布检查的堆上限。申请值为 `null` 表示未指定或为零 |
+| `aotLayout` / `alignmentBytes` | 可识别的 WAMR v6 RISC-V 布局与增长对齐预留。无匹配布局时为 `null` 和 0，按便携 WASM 估算 |
+| `surfaceBytes` | 当前表面占用的预算合计。真实像素指针按需获取，该数值不能与 `guestBytes` 直接相加 |
+| `lastSurfaceFailure` | 最近一次因表面预算不足被拒绝时的申请量、已有占用和是否发生画布回退。没有此类拒绝时为 `null` |
+
+IDF 将堆目标限制在 1 至 2 MiB，初始预算取清单值和 AOT 初始值的较大者。可增长 AOT 额外预留一页 64 KiB。有显式上限时，剩余空间不足会缩小实际预算。IDF 始终将 `PANEL_CANVAS` 回退为普通表面，RGB565 分配量向上对齐至 64 字节后再加 63 字节。S3 按清单申请堆，省略时默认 256 KiB，受显式上限约束。S3 和通用模拟器可授予全屏平台画布，部分画布仍占用应用堆。
+
+例如 480×480 的普通画布在 IDF 上需 460,863 字节。初始 768 KiB、上限 1 MiB 的固定 AOT 应用至多剩下 256 KiB，即使写了 `heap = 524288` 仍不足。应先核实静态数据和栈后调整初始值，或在设备容量允许时调整总上限。模拟器不会为预算预分配整块内存，也无法得知实机最大连续空闲块、碎片或分配器额外开销，最终结果仍需实机确认。

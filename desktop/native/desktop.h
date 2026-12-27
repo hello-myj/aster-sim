@@ -19,5 +19,5 @@ void desktop_home(void);
 void desktop_app(void);
 void desktop_app_pixels(const uint8_t *data,size_t size);
 void desktop_event(const char *kind,const char *value);
-void desktop_catalog_clear(void);
+void desktop_catalog_clear(uint32_t generation);
 void desktop_catalog_add(const char *id,const char *name,const char *description,const char *version,const char *category);

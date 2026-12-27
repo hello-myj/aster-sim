@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { readAotMemory } = require('./app-memory');
 
 function validRelative(p) {
   return (
@@ -37,9 +38,12 @@ function parseAbi(value) {
 }
 const { abi: supported, permissions } = require('./sdk-compat.json');
 const device = parseAbi(supported);
+function validAppId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(id) &&
+    !id.includes('..') && !id.endsWith('.');
+}
 function checkManifest(m) {
-  if (typeof m?.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/.test(m.id) || m.id.includes('..'))
-    throw Error('Invalid APP ID');
+  if (!validAppId(m?.id)) throw Error('Invalid APP ID');
   const minimum = parseAbi(m.abi?.min), target = parseAbi(m.abi?.target);
   if ((minimum >> 16) !== (device >> 16) || (target >> 16) !== (device >> 16) ||
       minimum > target || minimum > device)
@@ -130,6 +134,7 @@ function decodePackage(b, file = 'download.ast', options = {}) {
   let manifest,
     wasm,
     assets = new Map(),
+    aotMemory = null,
     hasAot = false;
   if (b.subarray(0, 4).equals(Buffer.from([0, 97, 115, 109]))) {
     const mf = options.manifest || path.join(path.dirname(file), 'manifest.json');
@@ -164,7 +169,9 @@ function decodePackage(b, file = 'download.ast', options = {}) {
     };
     manifest = JSON.parse(section(12, true).toString('utf8'));
     wasm = section(20, true);
-    hasAot = section(28).length > 0;
+    const aot = section(28);
+    hasAot = aot.length > 0;
+    if (hasAot && b.readUInt32LE(36) === 2) aotMemory = readAotMemory(aot);
     section(40);
     if (flags & 1) {
       if (!options.pubkey)
@@ -209,6 +216,8 @@ function decodePackage(b, file = 'download.ast', options = {}) {
   }
   checkManifest(manifest);
   checkWasmLifecycle(wasm);
-  return { file, manifest, wasm, assets, hasAot };
+  return { file, manifest, wasm, assets, hasAot, aotMemory };
 }
-module.exports = { loadPackage, decodePackage, checkManifest, checkWasmLifecycle, validRelative, validSharedPath };
+module.exports = {
+  loadPackage, decodePackage, checkManifest, checkWasmLifecycle, validAppId, validRelative, validSharedPath
+};

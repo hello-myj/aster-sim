@@ -237,6 +237,7 @@ class Window(QMainWindow):
         self.native_buffer = bytearray()
         self.bridge_buffer = bytearray()
         self.catalog = []
+        self.catalog_generation = 0
         self.active = None
         self.overlay = False
         self.core = None
@@ -510,7 +511,8 @@ class Window(QMainWindow):
         def clean(value):
             return str(value).replace('\t', ' ').replace('\n', ' ').replace('\r', ' ')
 
-        self.native_command('C')
+        self.catalog_generation = self.catalog_generation % 0xffffffff + 1
+        self.native_command(f'C {self.catalog_generation}')
         for app in self.catalog:
             self.native_command(
                 'A\t'
@@ -522,6 +524,20 @@ class Window(QMainWindow):
         self.native_command('I ' + str(int(self.dependencies_ready())))
         if not self.active:
             self.native_command('R')
+
+    def request_uninstall(self, value, purge):
+        # Only the native launcher's second confirmation emits "purge".
+        # Legacy launchers send a bare ID and can only keep private data.
+        serial, separator, app_id = value.partition('\t')
+        if not separator and not purge:
+            app_id, serial = value, str(self.catalog_generation)
+        app = next((item for item in self.catalog if item['id'] == app_id), None)
+        if (self.active or self.import_busy or serial != str(self.catalog_generation)
+                or not app or not app.get('desktopGeneration')):
+            self.error('应用已变更或正在运行，请返回桌面后重试。')
+            return
+        self.send_bridge({'type': 'uninstall', 'id': app_id, 'purgeData': purge,
+                          'generation': app['desktopGeneration']})
 
     def dependencies_ready(self):
         return (self.debug_mode or any(app['id'] == 'aster.store' for app in self.catalog)) and all(
@@ -597,8 +613,8 @@ class Window(QMainWindow):
                 action, _, value = data.decode('utf-8', errors='replace').partition('\t')
                 if action == 'launch':
                     self.start_app(value)
-                elif action == 'uninstall':
-                    self.send_bridge({'type': 'uninstall', 'id': value})
+                elif action in ('uninstall', 'purge'):
+                    self.request_uninstall(value, action == 'purge')
                 elif action == 'home':
                     self.go_home()
                 elif action == 'touch':
@@ -670,6 +686,9 @@ class Window(QMainWindow):
                         file, getattr(self.args, 'resources', None), launch=True
                     ),
                 )
+        elif kind == 'uninstalled':
+            result = '已卸载并清除私有数据' if message['purgeData'] else '已卸载，存档和设置已保留'
+            self.status.setText(f"{message['id']} · {result}")
         elif kind == 'ready':
             # A direct APP-to-APP switch can send ready without a preceding home.
             self.stop_audio(release_effects=True)

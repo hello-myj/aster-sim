@@ -16,6 +16,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { createCanvas, textFont, decodeImage, to565, from565, execGraphics } = require('./graphics');
 const { MemoryFS } = require('./memory-fs');
+const { memoryBudget, surfaceCost } = require('./app-memory');
 const { validRelative, validSharedPath, checkManifest, checkWasmLifecycle } = require('./package');
 // Public ABI triple is the reviewed contract, single-sourced from the snapshot;
 // the packed form feeds aster_system_get_abi_version (0x00MMmmPP).
@@ -64,10 +65,6 @@ function storeReleaseNumber(version) {
   return Math.max(major, minor, patch) <= 255 ? major * 65536 + minor * 256 + patch : -1;
 }
 
-function declaredMax(manifest) {
-  const max = Number(manifest.memory?.max);
-  return Number.isFinite(max) && max > 0 ? max : 0x100000000;
-}
 function fitBox(bw, bh, gw, gh) {
   let dw, dh;
   if (gw * bh <= gh * bw) {
@@ -179,19 +176,10 @@ class Host {
     this.storageFs = options.state
       ? fs
       : options.memoryStorage || new MemoryFS(options.storageBytes);
-    this.root = path.resolve(
-      options.state || path.join(__dirname, '../memory-session'),
-      this.manifest.id
-    );
-    for (const x of ['data', 'cache', 'kv'])
-      this.storageFs.mkdirSync(path.join(this.root, x), { recursive: true });
-    this.shared = path.resolve(
-      options.state || path.join(__dirname, '../memory-session'),
-      'shared'
-    );
-    for (const x of ['sd', 'music'])
-      this.storageFs.mkdirSync(path.join(this.shared, x), { recursive: true });
-    this.maxLinear = declaredMax(this.manifest);
+    this.initStorage(path.resolve(options.state || path.join(__dirname, '../memory-session')));
+    this.memoryBudget = memoryBudget(pkg, options.deviceProfile);
+    this.maxLinear = this.memoryBudget.maxBytes ?? 0x100000000;
+    this.lastSurfaceFailure = null;
     this.fit = null;
     this.rgb565Frames = options.rgb565Frames ?? (process.env.ASTER_DESKTOP_RGB565 === '1');
     this.screenCanvas = createCanvas(this.width, this.height);
@@ -283,7 +271,7 @@ class Host {
     }
     const p = this.heap,
       end = p + n;
-    if (end > Math.min(this.manifest.memory?.max || this.maxLinear, this.maxLinear)) return 0;
+    if (end > this.maxLinear) return 0;
     if (end > this.memory.buffer.byteLength) {
       try {
         this.memory.grow(Math.ceil((end - this.memory.buffer.byteLength) / 65536));
@@ -311,6 +299,12 @@ class Host {
         } else i++;
       }
     }
+  }
+  surfaceBytes() {
+    let total = 0;
+    for (const h of this.handles.values())
+      if (h.kind === 'surface') total += surfaceCost(this.memoryBudget, h.w, h.h, h.flags);
+    return total;
   }
   permission(p) {
     if (!this.permissions.has(p))
@@ -570,15 +564,15 @@ class Host {
         if (fmt !== 0x1002 && fmt !== 0xffff) return -3;
         if (!w || !h || w > 4096 || h > 4096 || flags & ~3) return -1;
         this.bytes(out, 4);
-        // Full-panel canvases live in platform memory, as in firmware.
-        // Partial canvases fall back to an ordinary APP-owned surface.
-        const canvasFlags = flags & 1 && w === this.width && h === this.height ? 1 : 0;
+        // The IDF port declines PANEL_CANVAS even for a full-size surface.
+        const panel = this.memoryBudget.policy !== 'esp-idf' && w === this.width && h === this.height;
+        const canvasFlags = panel ? flags & 1 : 0;
         const granted = canvasFlags | (flags & 2 ? 2 : 0);
-        const used = [...this.handles.values()]
-          .filter(v => v.kind === 'surface' && !(v.flags & 1))
-          .reduce((n, s) => n + s.w * s.h * 2, 0);
-        if (used + (canvasFlags ? 0 : w * h * 2) > (this.manifest.memory?.heap || 262144))
-          return -2;
+        const used = this.surfaceBytes(), bytes = surfaceCost(this.memoryBudget, w, h, granted);
+        if (used + bytes > this.memoryBudget.effectiveHeapBytes) {
+          this.lastSurfaceFailure = { requestedBytes: bytes, usedBytes: used, panelFallback: !!(flags & 1) };
+          return E.MEMORY;
+        }
         this.u32(
           out,
           this.add(
@@ -765,15 +759,8 @@ class Host {
         resources = this.virtual(r, rn);
       if (this.switchTo || this.stopped) return E.BUSY;
       if (program.area !== 'data' || resources.area !== 'data' || this.pendingInstall) return -4;
+      this.installReceipt(E.AGAIN);
       this.pendingInstall = { program: program.path, resources: resources.path };
-      const receipt = path.join(
-        this.root,
-        'kv',
-        Buffer.from('store.install.result').toString('hex')
-      );
-      const result = Buffer.alloc(4);
-      result.writeInt32LE(-15);
-      this.storageFs.writeFileSync(receipt, result);
       this.switchTo = this.manifest.id;
       this.exitCode = 0;
       return 0;
@@ -917,10 +904,7 @@ class Host {
       result = errno(error);
       this.log(2, `Store install failed: ${error.message}`);
     }
-    const receipt = path.join(this.root, 'kv', Buffer.from('store.install.result').toString('hex'));
-    const bytes = Buffer.alloc(4);
-    bytes.writeInt32LE(result);
-    vfs.writeFileSync(receipt, bytes);
+    this.installReceipt(result);
   }
   start() {
     checkManifest(this.manifest);
@@ -937,7 +921,10 @@ class Host {
         throw Error(`Missing lifecycle export: ${name}`);
     if (!(this.memory instanceof WebAssembly.Memory) || !this.instance.exports.__heap_base)
       throw Error('APP must export memory and __heap_base (use SDK build)');
-    if (this.memory.buffer.byteLength > this.maxLinear)
+    const actualInitial = this.memory.buffer.byteLength;
+    if (!this.memoryBudget.aotLayout && actualInitial > this.memoryBudget.initialBytes)
+      this.memoryBudget = memoryBudget(this.pkg, this.options.deviceProfile, actualInitial);
+    if (actualInitial > this.maxLinear || this.memoryBudget.initialBytes > this.maxLinear)
       throw Error('APP initial memory exceeds the package maximum');
     this.heap = Math.ceil(Number(this.instance.exports.__heap_base.value) / 16) * 16;
     const slot = this.instance.exports.__aster_event_slot;
@@ -994,6 +981,8 @@ class Host {
       presents: this.presentCount,
       guestBytes: this.memory?.buffer.byteLength || 0,
       guestPeakBytes: this.metrics.guestPeakBytes,
+      memoryBudget: { ...this.memoryBudget, surfaceBytes: this.surfaceBytes(),
+                      lastSurfaceFailure: this.lastSurfaceFailure },
       hostAllocatedBytes: [...this.allocations.values()].reduce((a, b) => a + b, 0),
       hostAllocationPeakBytes: this.metrics.hostAllocationPeakBytes,
       handles: kinds,
