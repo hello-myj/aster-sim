@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hello-myj/aster-firmware
-          ref: fd06866a62ede4aa975ce2ffc2aca783ab5158e9
+          ref: 9436c7bde8653f774e16e2a34909bf4ba26dce5c
           path: aster-firmware
       - uses: actions/setup-python@v5
         with:

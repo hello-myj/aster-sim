@@ -1,6 +1,6 @@
 # 桌面模拟器的音效与录屏
 
-源码按 [ABI 5.0.0](../src/sdk-compat.json) 链接应用。游戏可以使用 `audio-effects` 和 `audio-effects-memory` 播放音效。关闭音频会影响设备上报的能力。录音测试可通过 `--pcm-input` 提供输入。
+源码按 [ABI 5.0.0](../src/sdk-compat.json) 链接应用。游戏可以使用 `audio-effects` 和 `audio-effects-memory` 播放音效。关闭音频会影响设备上报的能力。录音测试可通过 `node src/cli.js` 的 `--pcm-input` 提供输入。
 
 Python / PySide6 桌面把音频送往系统默认输出设备。录制 MP4 时，模拟器将生成的 PCM 音频与屏幕帧一起交给录制流程。要验证游戏音效，先在桌面运行带音频的应用，再录制包含可听操作的一段。[桌面运行与录屏](../desktop/README.md)
 
@@ -8,7 +8,7 @@ Python / PySide6 桌面把音频送往系统默认输出设备。录制 MP4 时�
 
 ## P4C5 离线 PCM
 
-选择 `osptek-p4-st7102` 板型并启用 `audio-out` 后，媒体域支持 PCM 1.0 服务。查询不需要权限，打开主流需在清单中声明 `pcm`。其他板型、默认命令行配置和关闭音频时，PCM 查询及操作返回 `ASTER_ENOTSUP`。单独更改分辨率不会改变板型。
+选择 `--profile osptek-p4`（设备标识 `osptek-p4-st7102`）并启用 `audio-out` 后，媒体域支持 PCM 1.0 服务。查询不需要权限，打开主流需在清单中声明 `pcm`。其他板型、默认命令行配置和关闭音频时，PCM 查询及操作返回 `ASTER_ENOTSUP`。单独更改分辨率不会改变板型。
 
 主流接收 16、24、32、44.1 或 48 kHz 的单声道或双声道 S16LE 数据。每次最多写 4096 字节。根据实际返回的字节数推进输入，短写时保留剩余数据，收到 `ASTER_EAGAIN` 后等下一次事件再试。容量、预填、排队、接受和消费均以输入帧计数。欠载会回到预填状态。调用 `finish` 后等到 `DRAINED` 再关闭，提前关闭会取消队列和播放中的音效。
 
