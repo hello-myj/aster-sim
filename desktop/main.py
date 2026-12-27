@@ -16,7 +16,7 @@ import tempfile
 import tomllib
 import zlib
 
-from PySide6.QtCore import Qt, QProcess, QTimer, Signal, QEvent, QSize, QUrl
+from PySide6.QtCore import Qt, QLockFile, QProcess, QTimer, Signal, QEvent, QSize, QUrl
 from PySide6.QtMultimedia import (
     QAudioFormat,
     QAudioSink,
@@ -112,6 +112,49 @@ PROFILES = {
 }
 
 PROFILE_ALIASES = {'p4': 'osptek-p4', 'lckfb': 'lckfb-s3'}
+
+
+def profile_directory(base, key):
+    current = base / key
+    if not current.exists():
+        for alias, target in PROFILE_ALIASES.items():
+            if key == target and (base / alias).exists():
+                current = base / alias
+                break
+    if current.is_symlink() or current.is_junction():
+        raise RuntimeError('设备配置子目录不能是链接。请使用实际配置目录。')
+    return current.resolve()
+
+
+def lock_profile(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(directory / '.aster-desktop.lock'))
+    # A long-running emulator is still an owner. Qt checks the owning process
+    # when recovering a lock left by a crash.
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            raise RuntimeError('此设备配置已在其他窗口打开。请关闭该窗口或使用不同的 --state 目录。')
+        raise RuntimeError('无法锁定设备配置，请检查目录写入权限。')
+    return lock
+
+
+def release_after_exit(lock, *processes):
+    # A timeout from waitForFinished does not mean the process has stopped.
+    pending = [p for p in processes if p and p.state() != QProcess.ProcessState.NotRunning]
+    remaining = len(pending)
+    if not remaining:
+        lock.unlock()
+        return
+
+    def finished(*_):
+        nonlocal remaining
+        remaining -= 1
+        if not remaining:
+            lock.unlock()
+
+    for proc in pending:
+        proc.finished.connect(finished)
 
 
 class Screen(QWidget):
@@ -234,6 +277,8 @@ class Window(QMainWindow):
         self.profile_key = args.profile
         self.profile = PROFILES[self.profile_key]
         self.state_base = Path(args.state).resolve()
+        self._state = profile_directory(self.state_base, self.profile_key)
+        self._switch = None
         self.native_buffer = bytearray()
         self.bridge_buffer = bytearray()
         self.catalog = []
@@ -357,9 +402,7 @@ class Window(QMainWindow):
         self.bridge.readyReadStandardError.connect(
             lambda: self.log(bytes(self.bridge.readAllStandardError()).decode(errors='replace'))
         )
-        self.bridge.errorOccurred.connect(
-            lambda error: self.error('APP 服务启动失败，请检查 Node.js 安装。')
-        )
+        self.bridge.errorOccurred.connect(self.bridge_error)
         node = os.environ.get('ASTER_SIM_NODE') or (
             str(ROOT / '.tools/desktop/node.exe')
             if (ROOT / '.tools/desktop/node.exe').exists()
@@ -367,12 +410,19 @@ class Window(QMainWindow):
         )
         if not node:
             raise RuntimeError('需要 Node.js 22 或更高版本。')
-        self.bridge.start(node, [str(ROOT / 'src/desktop-bridge.js')])
-        if not self.bridge.waitForStarted(5000):
-            raise RuntimeError('无法启动 APP 服务')
-        self.seed()
-        self.configure_bridge()
-        self.start_core(*self.base_size)
+        self.profile_lock = lock_profile(self._state)
+        try:
+            self.seed(self._state)
+            self.bridge.start(node, [str(ROOT / 'src/desktop-bridge.js')])
+            if not self.bridge.waitForStarted(5000):
+                raise RuntimeError('无法启动 APP 服务')
+            self.seed_store = self.args.seed_local
+            self.configure_bridge(self.profile_key, self._state, self.base_size)
+            self.start_core(*self.base_size)
+        except Exception:
+            self.closing = True
+            self.stop_services()
+            raise
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(16)
@@ -399,43 +449,40 @@ class Window(QMainWindow):
             QMessageBox.warning(self, 'Aster', message)
 
     def state(self):
-        current = self.state_base / self.profile_key
-        legacy = next(
-            (
-                self.state_base / alias
-                for alias, key in PROFILE_ALIASES.items()
-                if key == self.profile_key and (self.state_base / alias).exists()
-            ),
-            None,
-        )
-        return legacy if legacy and not current.exists() else current
+        return self._state
 
     def sd(self):
         return self.state() / 'shared/sd'
 
-    def seed(self):
+    def seed(self, state):
+        sd = state / 'shared/sd'
         for relative in ['aster/fonts', 'aster/apps', 'aster/system/kv']:
-            (self.sd() / relative).mkdir(parents=True, exist_ok=True)
+            (sd / relative).mkdir(parents=True, exist_ok=True)
         if self.args.seed_local or self.debug_mode:
             fonts = FIRMWARE_ROOT / 'resources/fonts'
             for file in fonts.glob('ui_*.cpfont'):
-                dest = self.sd() / 'aster/fonts' / file.name
+                dest = sd / 'aster/fonts' / file.name
                 if not dest.exists():
                     shutil.copy2(file, dest)
 
     def send_bridge(self, message):
+        if ((self.closing and message['type'] != 'quit') or
+                (self._switch and message['type'] not in ('configure', 'quit'))):
+            return False
         if self.bridge.state() == QProcess.ProcessState.Running:
-            self.bridge.write((json.dumps(message, ensure_ascii=False) + '\n').encode())
+            return self.bridge.write((json.dumps(message, ensure_ascii=False) + '\n').encode()) >= 0
+        return False
 
-    def configure_bridge(self):
-        profile = self.profile
-        self.send_bridge(
+    def configure_bridge(self, key, state, size, request=None):
+        profile = PROFILES[key]
+        if not self.send_bridge(
             {
                 'type': 'configure',
+                'request': request,
                 'options': {
-                    'state': str(self.state()),
-                    'width': self.base_size[0],
-                    'height': self.base_size[1],
+                    'state': str(state),
+                    'width': size[0],
+                    'height': size[1],
                     'rgb565Frames': sys.byteorder == 'little' and os.getenv('ASTER_DESKTOP_RGB565') != '0',
                     'network': True,
                     'wifi': True,
@@ -443,37 +490,28 @@ class Window(QMainWindow):
                     'maxTouchPoints': profile['touch'],
                     'deviceProfile': {
                         **{k: profile[k] for k in ['board', 'arch', 'soc']},
-                        'platform': 'simulator' if self.profile_key == 'custom' else 'desktop',
+                        'platform': 'simulator' if key == 'custom' else 'desktop',
                     },
                     'networkCA': str(distribution()[1]),
-                    'firmwareFonts': str(self.sd() / 'aster/fonts'),
+                    'firmwareFonts': str(state / 'shared/sd/aster/fonts'),
                     'missingFeatures': profile.get('missingFeatures', []),
                 },
             }
-        )
-        self.seed_store = self.args.seed_local
+        ):
+            raise RuntimeError('APP 服务未就绪，无法切换设备。')
+
+    def bridge_error(self, error):
+        if self.closing:
+            return
+        if self._switch and self.bridge.state() == QProcess.ProcessState.NotRunning:
+            self.cancel_switch(self._switch[-1], self._switch[-2])
+        self.error('APP 服务异常，请检查 Node.js 安装。')
 
     def native_command(self, command):
         if self.core and self.core.state() == QProcess.ProcessState.Running:
             self.core.write((command + '\n').encode())
 
-    def start_core(self, width, height):
-        self.core_generation += 1
-        generation = self.core_generation
-        if self.core:
-            self.core.readyReadStandardOutput.disconnect()
-            self.core.kill()
-            self.core.waitForFinished(3000)
-            self.core.deleteLater()
-        self.native_size = (width, height)
-        self.native_buffer.clear()
-        self.pending_tick = False
-        self.core = QProcess(self)
-        core = self.core
-        core.readyReadStandardOutput.connect(lambda: self.read_native(generation))
-        core.readyReadStandardError.connect(
-            lambda: self.log(bytes(core.readAllStandardError()).decode(errors='replace'))
-        )
+    def spawn_core(self, width, height, state):
         executable = ROOT / (
             'build/desktop-windows/aster-desktop-core.exe'
             if sys.platform == 'win32'
@@ -490,10 +528,33 @@ class Window(QMainWindow):
             elif hashlib.sha256(snapshot.read_bytes()).hexdigest() != digest:
                 raise RuntimeError('系统界面运行副本校验失败')
             executable = snapshot
-        core.finished.connect(lambda code, status: self.core_finished(generation, code))
-        core.start(str(executable), [str(width), str(height), str(self.sd())])
+        core = QProcess(self)
+        core.start(str(executable), [str(width), str(height), str(state / 'shared/sd')])
         if not core.waitForStarted(5000):
+            core.kill()
+            core.waitForFinished(3000)
+            core.deleteLater()
             raise RuntimeError('系统界面进程启动失败')
+        return core
+
+    def start_core(self, width, height, prepared=None):
+        core = prepared or self.spawn_core(width, height, self.state())
+        self.core_generation += 1
+        generation = self.core_generation
+        if self.core:
+            self.core.readyReadStandardOutput.disconnect()
+            self.core.kill()
+            self.core.waitForFinished(3000)
+            self.core.deleteLater()
+        self.native_size = (width, height)
+        self.native_buffer.clear()
+        self.pending_tick = False
+        self.core = core
+        core.readyReadStandardOutput.connect(lambda: self.read_native(generation))
+        core.readyReadStandardError.connect(
+            lambda: self.log(bytes(core.readAllStandardError()).decode(errors='replace'))
+        )
+        core.finished.connect(lambda code, status: self.core_finished(generation, code))
         self.sync_catalog()
         if self.active:
             self.native_command('H')
@@ -525,19 +586,22 @@ class Window(QMainWindow):
         if not self.active:
             self.native_command('R')
 
-    def request_uninstall(self, value, purge):
-        # Only the native launcher's second confirmation emits "purge".
-        # Legacy launchers send a bare ID and can only keep private data.
+    def request_app_action(self, value, action):
+        # Only a versioned confirmation may delete private data.
         serial, separator, app_id = value.partition('\t')
-        if not separator and not purge:
+        if not separator and action == 'uninstall':
             app_id, serial = value, str(self.catalog_generation)
         app = next((item for item in self.catalog if item['id'] == app_id), None)
-        if (self.active or self.import_busy or serial != str(self.catalog_generation)
+        if (action not in ('clear-data', 'purge', 'uninstall') or self.active or self.import_busy
+                or not self.catalog_generation or serial != str(self.catalog_generation)
                 or not app or not app.get('desktopGeneration')):
             self.error('应用已变更或正在运行，请返回桌面后重试。')
             return
-        self.send_bridge({'type': 'uninstall', 'id': app_id, 'purgeData': purge,
-                          'generation': app['desktopGeneration']})
+        request = {'id': app_id, 'generation': app['desktopGeneration']}
+        if action == 'clear-data':
+            self.send_bridge({'type': 'clear-data', **request})
+        else:
+            self.send_bridge({'type': 'uninstall', 'purgeData': action == 'purge', **request})
 
     def dependencies_ready(self):
         return (self.debug_mode or any(app['id'] == 'aster.store' for app in self.catalog)) and all(
@@ -613,8 +677,8 @@ class Window(QMainWindow):
                 action, _, value = data.decode('utf-8', errors='replace').partition('\t')
                 if action == 'launch':
                     self.start_app(value)
-                elif action in ('uninstall', 'purge'):
-                    self.request_uninstall(value, action == 'purge')
+                elif action in ('uninstall', 'purge', 'clear-data'):
+                    self.request_app_action(value, action)
                 elif action == 'home':
                     self.go_home()
                 elif action == 'touch':
@@ -650,9 +714,14 @@ class Window(QMainWindow):
                 self.error(str(error))
 
     def bridge_message(self, message):
+        kind = message.get('type')
+        if getattr(self, 'closing', False):
+            return
+        if kind in ('configured', 'configure-failed'):
+            self.finish_switch(message)
+            return
         if message.get('state') and Path(message['state']).resolve() != self.state().resolve():
             return
-        kind = message.get('type')
         if kind == 'catalog':
             self.catalog = message['apps']
             self.sync_catalog()
@@ -686,6 +755,8 @@ class Window(QMainWindow):
                         file, getattr(self.args, 'resources', None), launch=True
                     ),
                 )
+        elif kind == 'data-cleared':
+            self.status.setText(f"{message['id']} · 私有数据已清除，应用已保留")
         elif kind == 'uninstalled':
             result = '已卸载并清除私有数据' if message['purgeData'] else '已卸载，存档和设置已保留'
             self.status.setText(f"{message['id']} · {result}")
@@ -924,6 +995,8 @@ class Window(QMainWindow):
         self.height_box.setValue(profile['height'])
 
     def apply_geometry(self):
+        if self._switch or self.closing:
+            return
         if self.import_busy:
             self.error('请等待应用安装完成后再切换设备。')
             return
@@ -933,15 +1006,57 @@ class Window(QMainWindow):
         if self.bootstrap and self.bootstrap.thread and self.bootstrap.thread.is_alive():
             self.error('请等待系统资源下载完成后再切换设备。')
             return
-        self.screen.release_all()
-        self.profile_key = self.device.currentData()
-        self.profile = PROFILES[self.profile_key]
-        self.base_size = (self.width_box.value(), self.height_box.value())
-        self.active = None
+        key = self.device.currentData()
+        size = (self.width_box.value(), self.height_box.value())
+        lock = self.profile_lock
+        core = None
+        try:
+            state = self.state() if key == self.profile_key else profile_directory(self.state_base, key)
+            if state != self.state():
+                lock = lock_profile(state)
+            self.seed(state)
+            core = self.spawn_core(*size, state)
+            self.screen.release_all()
+            request = os.urandom(12).hex()
+            self._switch = (request, key, state, size, lock, core)
+            self.setEnabled(False)
+            self.configure_bridge(key, state, size, request)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.cancel_switch(core, lock)
+            self.error(str(error))
+
+    def cancel_switch(self, core, lock):
+        self._switch = None
+        if core:
+            core.kill()
+            core.waitForFinished(3000)
+            core.deleteLater()
+        if lock is not self.profile_lock:
+            release_after_exit(lock, core, self.bridge if self.closing else None)
+        self.setEnabled(True)
+
+    def finish_switch(self, message):
+        if not self._switch or message.get('request') != self._switch[0]:
+            return
+        _, key, state, size, lock, core = self._switch
+        if message['type'] == 'configure-failed':
+            self.cancel_switch(core, lock)
+            self.error(message['message'])
+            return
+        # The bridge sends this acknowledgement only after the previous APP
+        # worker has exited. Keep both locks until the old native core exits.
+        old_lock, old_core = self.profile_lock, self.core
+        self._switch = None
+        self.profile_lock = lock
+        self._state, self.profile_key, self.base_size = state, key, size
+        self.profile = PROFILES[key]
+        self.active = self.pending_launch = None
         self.catalog = []
-        self.seed()
-        self.configure_bridge()
-        self.start_core(*self.base_size)
+        self.seed_store = self.args.seed_local
+        self.start_core(*size, prepared=core)
+        if old_lock is not lock:
+            release_after_exit(old_lock, old_core)
+        self.setEnabled(True)
 
     def change_zoom(self, index):
         self.screen.zoom = index + 1
@@ -1243,31 +1358,41 @@ class Window(QMainWindow):
         muxer.deleteLater()
 
     def closeEvent(self, event: QCloseEvent):
+        if self.bootstrap and self.bootstrap.thread and self.bootstrap.thread.is_alive():
+            self.bootstrap.cancel.set()
+            self.setEnabled(False)
+            QTimer.singleShot(100, self.close)
+            event.ignore()
+            return
         self.closing = True
         self.timer.stop()
         self.screen.release_all()
         self.stop_recording()
-        self.send_bridge({'type': 'quit'})
-        self.bridge.closeWriteChannel()
         muxer = self.muxer
         if muxer and not muxer.waitForFinished(30000):
             muxer.kill()
             muxer.waitForFinished(2000)
-        if self.bootstrap:
-            self.bootstrap.cancel.set()
         self.audio_timer.stop()
         self.music_session = None
         self.music.stop()
         self.music.setSource(QUrl())
         if self.audio_sink:
             self.audio_sink.stop()
+        self.stop_services()
+        event.accept()
+
+    def stop_services(self):
+        self.send_bridge({'type': 'quit'})
+        self.bridge.closeWriteChannel()
         if not self.bridge.waitForFinished(3000):
             self.bridge.kill()
             self.bridge.waitForFinished(1000)
         if self.core:
             self.core.kill()
             self.core.waitForFinished(3000)
-        event.accept()
+        if self._switch:
+            self.cancel_switch(self._switch[-1], self._switch[-2])
+        release_after_exit(self.profile_lock, self.core, self.bridge)
 
 
 def parse_args(argv=None):
@@ -1327,7 +1452,14 @@ def main():
     args = parse_args()
     app = QApplication(sys.argv)
     app.setApplicationName('Aster Desktop')
-    window = Window(args)
+    try:
+        window = Window(args)
+    except (OSError, RuntimeError) as error:
+        if args.smoke:
+            print(str(error), file=sys.stderr)
+        else:
+            QMessageBox.warning(None, 'Aster', str(error))
+        return 1
     window.show()
     return app.exec()
 

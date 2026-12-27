@@ -10,6 +10,7 @@ let worker,
   options,
   registry,
   last = 0,
+  stopping,
   quitting = false;
 const send = m =>
   process.stdout.write(
@@ -19,10 +20,17 @@ const announce = () => {
   registry = new DesktopCatalog(options.state);
   send({ type: 'catalog', apps: registry.snapshot() });
 };
-async function home() {
+async function stopCurrent(graceful = false) {
+  if (stopping) return stopping;
   const old = worker;
   worker = null;
-  if (old) await stopWorker(old);
+  if (old) {
+    stopping = stopWorker(old, graceful);
+    try { await stopping; } finally { stopping = null; }
+  }
+}
+async function home() {
+  await stopCurrent();
   send({ type: 'audio', op: 'stop' });
   if (registry) announce();
   send({ type: 'home' });
@@ -40,8 +48,7 @@ function start(id) {
     if (Buffer.isBuffer(m.data) || m.data instanceof Uint8Array)
       m.data = Buffer.from(m.data).toString('base64');
     if (m.type === 'home') {
-      worker = null;
-      stopWorker(current, true).catch(() => {});
+      stopCurrent(true).catch(() => {});
     }
     if (m.type !== 'heartbeat') send(m);
   });
@@ -65,18 +72,28 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       if (line.length > 16384) throw Error('Command too large');
       const m = JSON.parse(line);
       if (m.type === 'configure') {
-        const old = worker;
-        worker = null;
-        if (old) await stopWorker(old);
+        let next, apps;
+        try {
+          // Validate the candidate before disturbing the current session.
+          const same = options && path.resolve(options.state) === path.resolve(m.options.state);
+          next = new DesktopCatalog(m.options.state);
+          apps = next.snapshot();
+          if (!same) next.exportIcons();
+          await stopCurrent();
+        } catch (error) {
+          if (!m.request) throw error;
+          send({ type: 'configure-failed', request: m.request, message: error.message });
+          return;
+        }
         options = m.options;
-        registry = new DesktopCatalog(options.state);
-        registry.exportIcons();
+        registry = next;
+        if (m.request) send({ type: 'configured', request: m.request });
         send({ type: 'audio', op: 'stop' });
-        announce();
+        send({ type: 'catalog', apps });
         send({ type: 'home' });
       } else if (m.type === 'import') {
         try {
-          if (worker) throw Error('Return home before importing');
+          if (worker || stopping) throw Error('Return home before importing');
           const id = registry.import(m.file, m.resources, p =>
             send({ type: 'install', request: m.request, ...p })
           );
@@ -85,20 +102,30 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         } catch (e) {
           send({ type: 'import-failed', request: m.request, message: e.message });
         }
-      } else if (m.type === 'uninstall') {
-        if (worker) throw Error('Return home before uninstalling');
+      } else if (m.type === 'clear-data' || m.type === 'uninstall') {
+        if (worker || stopping) throw Error('Return home before managing APP data');
+        const clearOnly = m.type === 'clear-data';
         registry = new DesktopCatalog(options.state);
         try {
-          registry.uninstall(m.id, { purgeData: m.purgeData, generation: m.generation });
-        } finally {
+          if (clearOnly) registry.clearData(m.id, { generation: m.generation });
+          else registry.uninstall(m.id, { purgeData: m.purgeData, generation: m.generation });
+        } catch (e) {
+          // A stale confirmation must not leave the same obsolete catalog on screen.
           announce();
+          throw e;
         }
-        send({ type: 'uninstalled', id: m.id, purgeData: m.purgeData === true });
-      } else if (m.type === 'start') start(m.id);
-      else if (m.type === 'home') await home();
+        if (clearOnly) send({ type: 'data-cleared', id: m.id });
+        else {
+          announce();
+          send({ type: 'uninstalled', id: m.id, purgeData: m.purgeData === true });
+        }
+      } else if (m.type === 'start') {
+        if (stopping) await stopping;
+        start(m.id);
+      } else if (m.type === 'home') await home();
       else if (m.type === 'quit') {
         quitting = true;
-        await home();
+        await stopCurrent();
         process.exit(0);
       } else if (worker) worker.postMessage(m);
     })
@@ -111,9 +138,10 @@ const watchdog = setInterval(() => {
   }
 }, 500);
 process.stdin.on('end', async () => {
+  await serial;
   if (quitting) return;
   quitting = true;
   clearInterval(watchdog);
-  await home();
+  await stopCurrent();
   process.exit(0);
 });

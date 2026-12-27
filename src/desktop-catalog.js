@@ -18,6 +18,27 @@ function planTree(dir, plan) {
   plan.push([dir, true]);
 }
 
+function planPrivate(state, id, plan, removeRoot) {
+  const data = child(state, id);
+  if (!data) return;
+  for (const area of ['data', 'cache', 'kv']) planTree(child(data, area), plan);
+  if (removeRoot) plan.push([data, true]);
+}
+
+function removePlanned(plan) {
+  for (const [file, directory] of plan) {
+    inspect(file, directory);
+    if (!directory) fs.unlinkSync(file);
+    else if (!fs.readdirSync(file).length) fs.rmdirSync(file);
+  }
+}
+
+function programFiles(dir, id) {
+  const manifest = child(dir, 'manifest.json', false), wasm = child(dir, 'app.wasm', false);
+  if (!manifest || !wasm || JSON.parse(fs.readFileSync(manifest, 'utf8')).id !== id) return null;
+  return { manifest, wasm };
+}
+
 class DesktopCatalog {
   constructor(state) {
     this.state = path.resolve(state);
@@ -148,49 +169,54 @@ class DesktopCatalog {
     this.commit(pkg, fs.readFileSync(file), progress);
     return pkg.manifest.id;
   }
-  uninstall(id, { purgeData = false, generation } = {}) {
+  #checkedApp(id, generation, allowLegacy = false) {
     checkId(id);
     const current = this.entries.find(e => e.id === id);
     if (!current) throw Error('APP not installed');
-    if (typeof purgeData !== 'boolean' || (purgeData && !generation) ||
-        (generation !== undefined && generation !== current.generation))
+    if (generation === undefined ? !allowLegacy : generation !== current.generation)
       throw Error('APP changed; confirm again');
     inspect(this.state, true);
     inspect(this.root, true);
-    const app = child(this.root, id), plan = [];
-    if (!app || !child(app, current.generation)) throw Error('Missing desktop generation');
+    const app = child(this.root, id), dir = app && child(app, current.generation);
+    if (!dir) throw Error('Missing desktop generation');
+    const files = programFiles(dir, id);
+    if (!files) throw Error('Invalid desktop generation');
+    return { app, dir, files };
+  }
+  #checkIndex() {
+    if (!child(this.state, 'registry.json', false) ||
+        JSON.stringify(JSON.parse(fs.readFileSync(this.index, 'utf8'))) !== JSON.stringify(this.entries))
+      throw Error('Catalog changed; confirm again');
+  }
+  clearData(id, { generation } = {}) {
+    this.#checkedApp(id, generation);
+    const plan = [];
+    planPrivate(this.state, id, plan, false);
+    this.#checkIndex();
+    removePlanned(plan);
+  }
+  uninstall(id, { purgeData = false, generation } = {}) {
+    if (typeof purgeData !== 'boolean') throw Error('Invalid uninstall option');
+    // A legacy, unversioned request may only uninstall and keep the data.
+    const current = this.#checkedApp(id, generation, !purgeData);
+    const { app } = current, plan = [];
     // Updates leave old generations behind. Never delete the whole app
     // directory: other folders or files in it are not ours to remove.
     for (const name of fs.readdirSync(app)) {
       if (!/^[a-f0-9]{24}$/.test(name)) continue;
-      const dir = child(app, name), manifest = child(dir, 'manifest.json', false);
-      const wasm = child(dir, 'app.wasm', false);
-      if (!manifest || !wasm || JSON.parse(fs.readFileSync(manifest, 'utf8')).id !== id) {
-        if (name === current.generation) throw Error('Invalid desktop generation');
-        continue;
-      }
+      const dir = child(app, name);
+      const files = dir === current.dir ? current.files : programFiles(dir, id);
+      if (!files) continue;
       planTree(child(dir, 'assets'), plan);
       const icon = child(dir, 'icon.bin', false);
       if (icon) plan.push([icon, false]);
-      plan.push([wasm, false], [manifest, false], [dir, true]);
+      plan.push([files.wasm, false], [files.manifest, false], [dir, true]);
     }
     plan.push([app, true]);
-    if (purgeData) {
-      const data = child(this.state, id);
-      if (data) {
-        for (const area of ['data', 'cache', 'kv']) planTree(child(data, area), plan);
-        plan.push([data, true]);
-      }
-    }
-    if (!child(this.state, 'registry.json', false) ||
-        JSON.stringify(JSON.parse(fs.readFileSync(this.index, 'utf8'))) !== JSON.stringify(this.entries))
-      throw Error('Catalog changed; confirm again');
+    if (purgeData) planPrivate(this.state, id, plan, true);
+    this.#checkIndex();
     this.writeIndex(this.entries.filter(e => e.id !== id));
-    for (const [file, directory] of plan) {
-      inspect(file, directory);
-      if (!directory) fs.unlinkSync(file);
-      else if (!fs.readdirSync(file).length) fs.rmdirSync(file);
-    }
+    removePlanned(plan);
   }
 }
 module.exports = { DesktopCatalog };

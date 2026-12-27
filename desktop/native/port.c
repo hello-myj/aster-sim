@@ -372,17 +372,31 @@ static void files_lock(void)
 }
 
 #if ASTER_SERVICES_API_VERSION >= 2
-/* Flux only sets purge_data after its separate destructive confirmation. */
-static int uninstall(const char *id, bool purge_data, uint32_t generation)
+static int app_action(const char *action, const char *id, uint32_t generation)
 {
     aster_service_app_t app;
-    if (app_active || !generation || !app_find(id, &app) || generation != app.generation)
+    if (app_active || !id || !generation || !app_find(id, &app) || generation != app.generation)
         return ASTER_ESTATE;
     char value[96];
     snprintf(value, sizeof(value), "%lu\t%s", (unsigned long)generation, id);
-    desktop_event(purge_data ? "purge" : "uninstall", value);
+    desktop_event(action, value);
     return 0;
 }
+
+static int uninstall(const char *id, bool purge_data, uint32_t generation)
+{
+    return app_action(purge_data ? "purge" : "uninstall", id, generation);
+}
+
+#if ASTER_SERVICES_API_VERSION >= 3
+static int clear_data(const char *id, uint32_t generation)
+{
+    /* The desktop bridge reports completion after checking the installed
+     * generation and clearing the private files. */
+    int err = app_action("clear-data", id, generation);
+    return err ? err : ASTER_EAGAIN;
+}
+#endif
 #else
 static int uninstall(const char *id)
 {
@@ -425,6 +439,9 @@ const aster_services_ops_t aster_services_backend = {.size = sizeof(aster_servic
                                                      .app_find = app_find,
                                                      .app_start = launch,
                                                      .app_uninstall = uninstall,
+#if ASTER_SERVICES_API_VERSION >= 3
+                                                     .app_clear_data = clear_data,
+#endif
                                                      .registry_callback = registry_callback,
                                                      .files_lock = files_lock,
                                                      .files_unlock = files_lock,

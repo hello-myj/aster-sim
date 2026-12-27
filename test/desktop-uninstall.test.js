@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DesktopCatalog } = require('../src/desktop-catalog');
+const { Host } = require('../src/host');
 const { wasmFixture } = require('./fixtures');
 
 const id = 'test.app';
@@ -31,6 +32,122 @@ function fixture(t) {
   };
   return { catalog, state, generation, p, put };
 }
+
+function bridge(state, ...actions) {
+  const commands = [{type:'configure', options:{state}}, ...actions, {type:'quit'}];
+  const result = spawnSync(process.execPath, [path.join(__dirname, '../src/desktop-bridge.js')], {
+    input: commands.map(m => JSON.stringify(m)+'\n').join(''), encoding:'utf8', timeout:10000
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('clear data keeps the registry, code, resources, icons and sibling saves through restart', t => {
+  const { catalog, p, put, state, generation: old } = fixture(t);
+  const generation = install(catalog);
+  install(catalog, id + '.extra');
+  const index = fs.readFileSync(catalog.index);
+  const areas = ['data', 'cache', 'kv'];
+  for (const area of areas) put(id, area, 'nested', 'state');
+  const keep = [put('installed', id, generation, 'icon.bin'), put('shared/sd/aster/apps', id, 'icon.bin'),
+                put('shared/sd', 'note'), put('shared/music', 'track'), put(id + '.extra', 'data/save'),
+                put(id, 'other', 'note'), put(id, 'cache.bak')];
+  for (let n = 0; n < 2; ++n) catalog.clearData(id, { generation });
+  for (const area of areas) assert(!fs.existsSync(p(id, area)));
+  assert.deepEqual(fs.readFileSync(catalog.index), index);
+  assert.deepEqual(fs.readFileSync(p('installed', id, old, 'app.wasm')), wasmFixture());
+  for (const file of keep) assert.equal(fs.readFileSync(file, 'utf8'), 'keep');
+  const reloaded = new DesktopCatalog(state);
+  const pkg = reloaded.list().find(item => item.manifest.id === id);
+  assert.deepEqual(pkg.wasm, wasmFixture());
+  assert.equal(pkg.assets.get('nested/file').toString(), 'owned');
+  const host = new Host(pkg, { state });
+  try {
+    host.start();
+    host.tick();
+    for (const area of areas) assert.deepEqual(fs.readdirSync(p(id, area)), []);
+  } finally {
+    host.stop();
+  }
+});
+
+test('data-only requests reject stale or missing generations and invalid manifests', t => {
+  const { catalog, generation, p, put, state } = fixture(t);
+  const save = put(id, 'data/save');
+  const next = new DesktopCatalog(state);
+  const latest = install(next);
+  assert.throws(() => catalog.clearData(id, { generation }), /Catalog changed/);
+  for (const value of [undefined, null, true, generation, [latest]])
+    assert.throws(() => next.clearData(id, { generation: value }), /APP changed/);
+  for (const bad of ['missing', 'test', 'TEST.APP', 'shared', '../test.app', 'test.app.'])
+    assert.throws(() => next.clearData(bad, { generation: latest }));
+  fs.writeFileSync(p('installed', id, latest, 'manifest.json'), '{"id":"test.app.child"}');
+  assert.throws(() => next.clearData(id, { generation: latest }), /Invalid desktop generation/);
+  assert.equal(fs.readFileSync(save, 'utf8'), 'keep');
+});
+
+test('data-only preflight rejects aliases, redirected directories and hard links before any deletion', t => {
+  for (const kind of ['alias', 'root', 'nested', 'file']) {
+    const { catalog, generation, p, put } = fixture(t);
+    const keep = put('shared/sd', 'keep');
+    const save = put(id, 'data/save');
+    if (kind === 'alias') put(id, 'KV', 'other');
+    else if (kind === 'file') {
+      fs.mkdirSync(p(id, 'kv'));
+      fs.linkSync(keep, p(id, 'kv/link'));
+    } else {
+      const dest = kind === 'root' ? p(id, 'kv') : p(id, 'kv/nested');
+      fs.mkdirSync(path.dirname(dest), {recursive:true});
+      fs.symlinkSync(p('shared/sd'), dest, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    assert.throws(() => catalog.clearData(id, { generation }), /Unsafe|Ambiguous/);
+    assert.equal(fs.readFileSync(save, 'utf8'), 'keep');
+    assert.equal(fs.readFileSync(keep, 'utf8'), 'keep');
+    assert.equal(catalog.list().length, 1);
+  }
+});
+
+test('the private clear-data command is generation-bound, idle-only and never uninstalls', t => {
+  const { catalog, generation, put, state } = fixture(t);
+  const save = put(id, 'data/save');
+  const action = {type:'clear-data', id, generation};
+  for (const commands of [[{type:'clear-data', id}], [{...action, generation:'invalid'}],
+                          [{type:'start', id}, action]]) {
+    const replies = bridge(state, ...commands);
+    assert(replies.some(m => m.type === 'error'), JSON.stringify(replies));
+    assert(!replies.some(m => m.type === 'data-cleared'));
+    assert(fs.existsSync(save));
+  }
+  const replies = bridge(state, action);
+  assert(replies.some(m => m.type === 'data-cleared' && m.id === id));
+  assert(!replies.some(m => m.type === 'uninstalled' || m.type === 'error'));
+  assert(!fs.existsSync(save));
+  assert.deepEqual(new DesktopCatalog(state).entries, catalog.entries);
+});
+
+test('retry after a private storage failure keeps the exact installed generation', t => {
+  const { catalog, generation, put, state, p } = fixture(t);
+  put(id, 'data/save');
+  const cache = put(id, 'cache/last');
+  const keep = put('shared/sd', 'saved');
+  const index = fs.readFileSync(catalog.index);
+  const unlink = fs.unlinkSync;
+  const intercept = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === cache) throw Error('storage failure');
+    return unlink(file);
+  });
+  try {
+    assert.throws(() => catalog.clearData(id, { generation }), /storage failure/);
+  } finally {
+    intercept.mock.restore();
+  }
+  assert.deepEqual(fs.readFileSync(catalog.index), index);
+  const retry = new DesktopCatalog(state);
+  retry.clearData(id, { generation });
+  assert(!fs.existsSync(cache) && !fs.existsSync(p(id, 'data')));
+  assert.equal(retry.snapshot()[0].desktopGeneration, generation);
+  assert.equal(fs.readFileSync(keep, 'utf8'), 'keep');
+});
 
 test('default uninstall removes all owned generations, retaining private and shared files', t => {
   const { catalog, p, put } = fixture(t);
@@ -116,14 +233,8 @@ test('private bridge honors default retention and generation-bound purge', t => 
   for (const purgeData of [false, true]) {
     const { catalog, generation, put, state } = fixture(t);
     const file = put(id, 'data/save');
-    const commands = [{type:'configure', options:{state}},
-      {type:'uninstall', id, generation, ...(purgeData ? {purgeData:true} : {})}, {type:'quit'}];
-    const result = spawnSync(process.execPath, [path.join(__dirname, '../src/desktop-bridge.js')], {
-      input: commands.map(m => JSON.stringify(m)+'\n').join(''), encoding:'utf8', timeout:10000
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line));
-    assert(!replies.some(m => m.type === 'error'), result.stdout);
+    const replies = bridge(state, {type:'uninstall', id, generation, ...(purgeData ? {purgeData:true} : {})});
+    assert(!replies.some(m => m.type === 'error'), JSON.stringify(replies));
     assert(replies.some(m => m.type === 'uninstalled' && m.purgeData === purgeData));
     assert.equal(fs.existsSync(file), !purgeData);
     assert.deepEqual(new DesktopCatalog(catalog.state).entries, []);

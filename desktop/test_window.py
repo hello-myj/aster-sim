@@ -8,6 +8,7 @@ import base64
 import io
 import math
 import subprocess
+import sys
 import wave
 from array import array
 from pathlib import Path
@@ -15,9 +16,10 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QProcess
-from main import Window, ROOT, parse_args
+from main import Window, ROOT, lock_profile, parse_args, profile_directory
 
 APP = QApplication.instance() or QApplication([])
 ARTIFACTS = ROOT / 'build/desktop-artifacts'
@@ -41,24 +43,179 @@ def pump(seconds):
 
 
 class WindowTests(unittest.TestCase):
+    def test_profile_lock_excludes_another_process_and_recovers_after_crash(self):
+        # Deliberate process exit skips the normal QLockFile destructor.
+        probe = """from main import lock_profile
+from pathlib import Path
+from PySide6.QtCore import QCoreApplication
+import os, sys
+app = QCoreApplication([])
+try:
+    lock = lock_profile(Path(sys.argv[1]))
+except RuntimeError:
+    sys.exit(3)
+os._exit(0)
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / 'p4').mkdir()
+            state = profile_directory(root, 'osptek-p4')
+            self.assertEqual(state, root / 'p4')
+            command = [sys.executable, '-B', '-c', probe, str(state)]
+            lock = lock_profile(state)
+            try:
+                self.assertEqual(subprocess.run(command, cwd=ROOT / 'desktop', timeout=15).returncode, 3)
+            finally:
+                lock.unlock()
+            self.assertEqual(subprocess.run(command, cwd=ROOT / 'desktop', timeout=15).returncode, 0)
+            self.assertTrue((state / '.aster-desktop.lock').exists())
+            lock_profile(state).unlock()
+
+    def test_windows_hold_profiles_until_workers_stop_and_failed_switch_keeps_owner(self):
+        # Use the real Qt windows and Node bridge, with a silent process in
+        # place of the compiled renderer. Every profile is temporary.
+        def core(window, width, height, state):
+            proc = QProcess(window)
+            proc.start(sys.executable, ['-B', '-c', 'import sys; sys.stdin.buffer.read()'])
+            self.assertTrue(proc.waitForStarted(5000))
+            return proc
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(Window, 'spawn_core', core), patch('main.QMediaDevices') as media, \
+                patch('main.distribution', return_value=({}, ROOT / 'src/isrg-root-x1.pem')):
+            media.defaultAudioOutput.return_value.isNull.return_value = True
+
+            def args(key):
+                return parse_args(['--profile', key, '--state', folder, '--smoke'])
+
+            # Run a synthetic WASM worker against this isolated profile. No
+            # application package, device or external service is required.
+            state = profile_directory(Path(folder).resolve(), 'osptek-p4')
+            subprocess.run([os.environ.get('ASTER_SIM_NODE', 'node'), '-e', """
+                const { DesktopCatalog } = require('./src/desktop-catalog');
+                const { wasmFixture } = require('./test/fixtures');
+                new DesktopCatalog(process.argv[1]).commit({
+                    manifest: {id:'test.profile', name:'Profile', abi:{min:'5.0', target:'5.0.0'}},
+                    wasm: wasmFixture(), assets: new Map()
+                });
+            """, str(state)], cwd=ROOT, check=True, timeout=15)
+            a = Window(args('p4'))
+            b = None
+            try:
+                until(lambda: a.catalog_generation >= 2 and a.catalog)
+                a.start_app('test.profile')
+                until(lambda: a.active is not None)
+                save = state / 'test.profile' / 'data' / 'save'
+                save.write_bytes(b'keep')
+                original, lease, original_core = a.state(), a.profile_lock, a.core
+                with self.assertRaisesRegex(RuntimeError, '其他窗口'):
+                    Window(args('osptek-p4'))
+                b = Window(args('lckfb'))
+                until(lambda: b.catalog_generation >= 2)
+                target = b.state()
+                a.device.setCurrentIndex(a.device.findData('lckfb-s3'))
+                a.apply_geometry()
+                self.assertEqual(a.state(), original)
+                self.assertIs(a.profile_lock, lease)
+                self.assertIs(a.core, original_core)
+                self.assertEqual(a.active['id'], 'test.profile')
+                self.assertTrue(lease.isLocked() and b.profile_lock.isLocked())
+                b.close()
+                self.assertFalse(b.profile_lock.isLocked())
+
+                # A bad candidate must not stop the current session, nor
+                # accidentally release the current lock on a second attempt.
+                with patch.object(Window, 'seed', side_effect=PermissionError('read-only card')):
+                    a.apply_geometry()
+                    self.assertTrue(lease.isLocked())
+                    self.assertEqual(a.state(), original)
+                    self.assertEqual(a.active['id'], 'test.profile')
+                    lock_profile(target).unlock()
+                registry = target / 'registry.json'
+                registry.write_text('invalid', encoding='utf-8')
+                a.apply_geometry()
+                until(lambda: a._switch is None)
+                self.assertEqual(a.state(), original)
+                self.assertIs(a.core, original_core)
+                self.assertEqual(a.active['id'], 'test.profile')
+                self.assertTrue(lease.isLocked())
+                lock_profile(target).unlock()
+                registry.write_text('[]', encoding='utf-8')
+                a.apply_geometry()
+                self.assertTrue(lease.isLocked())
+                with self.assertRaises(RuntimeError):
+                    lock_profile(target)
+                until(lambda: a._switch is None)
+                self.assertEqual(a.state(), target)
+                self.assertIsNone(a.active)
+                self.assertEqual(save.read_bytes(), b'keep')
+                self.assertFalse(lease.isLocked())
+                self.assertTrue(a.profile_lock.isLocked())
+                lock_profile(original).unlock()
+                new_lease = a.profile_lock
+                a.apply_geometry()
+                until(lambda: a._switch is None)
+                self.assertIs(a.profile_lock, new_lease)
+                self.assertTrue(new_lease.isLocked())
+                # Close with two locks held and an unacknowledged switch.
+                a.device.setCurrentIndex(a.device.findData('osptek-p4'))
+                a.apply_geometry()
+                self.assertIsNotNone(a._switch)
+                with self.assertRaises(RuntimeError):
+                    lock_profile(original)
+            finally:
+                if b and b.profile_lock.isLocked():
+                    b.close()
+                a.close()
+                APP.processEvents()
+            lock_profile(target).unlock()
+            lock_profile(original).unlock()
+
     def test_uninstall_requires_a_current_desktop_confirmation(self):
         sent, errors = [], []
         app = {'id': 'test.app', 'desktopGeneration': 'a' * 24}
         window = SimpleNamespace(catalog=[app], catalog_generation=12, active=None,
                                  import_busy=False, send_bridge=sent.append, error=errors.append)
-        Window.request_uninstall(window, 'test.app', False)
-        Window.request_uninstall(window, '12\ttest.app', True)
+        Window.request_app_action(window, 'test.app', 'uninstall')
+        Window.request_app_action(window, '12\ttest.app', 'purge')
         self.assertEqual(sent, [
             {'type': 'uninstall', 'id': 'test.app', 'generation': 'a' * 24, 'purgeData': purge}
             for purge in (False, True)
         ])
         sent.clear()
-        for value in ('test.app', '11\ttest.app', '12\ttest', '12\tTEST.APP'):
-            Window.request_uninstall(window, value, True)
-        window.active = app
-        Window.request_uninstall(window, '12\ttest.app', True)
+        Window.request_app_action(window, '12\ttest.app', 'clear-data')
+        self.assertEqual(sent.pop(), {'type': 'clear-data', 'id': 'test.app', 'generation': 'a' * 24})
+        for action in ('clear-data', 'purge'):
+            for value in ('test.app', '11\ttest.app', '12\ttest', '12\tTEST.APP'):
+                Window.request_app_action(window, value, action)
+            window.active = app
+            Window.request_app_action(window, '12\ttest.app', action)
+            window.active = None
+            window.import_busy = True
+            Window.request_app_action(window, '12\ttest.app', action)
+            window.import_busy = False
+        Window.request_app_action(window, '12\ttest.app', 'unknown')
         self.assertFalse(sent)
-        self.assertEqual(len(errors), 5)
+        self.assertEqual(len(errors), 13)
+
+    def test_clear_data_event_preserves_catalog_and_reports_success(self):
+        import struct
+        sent, status = [], []
+        event = b'clear-data\t7\ttest.app'
+        blob = struct.pack('<III', 0x4D495341, 2, len(event)) + event
+        app = {'id': 'test.app', 'desktopGeneration': 'b' * 24}
+        window = SimpleNamespace(core_generation=5, active=None, import_busy=False,
+                                 native_buffer=bytearray(), catalog=[app], catalog_generation=7,
+                                 core=SimpleNamespace(readAllStandardOutput=lambda: blob),
+                                 send_bridge=sent.append, status=SimpleNamespace(setText=status.append))
+        window.request_app_action = lambda value, action: Window.request_app_action(window, value, action)
+        Window.read_native(window, 4)
+        self.assertFalse(sent)
+        Window.read_native(window, 5)
+        self.assertEqual(sent, [{'type': 'clear-data', 'id': 'test.app', 'generation': 'b' * 24}])
+        Window.bridge_message(window, {'type': 'data-cleared', 'id': 'test.app'})
+        self.assertEqual(window.catalog, [app])
+        self.assertIn('应用已保留', status[-1])
 
     def test_physical_profile_names_and_legacy_aliases(self):
         from main import PROFILES
