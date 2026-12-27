@@ -26,7 +26,7 @@ def make_frame(width, height):
 
 class FrameTests(unittest.TestCase):
     def setUp(self):
-        self.window = Mock()
+        self.window = Mock(closing=False)
         self.window.active = {'id': 'test.frame'}
         self.window.overlay = False
         self.window.core.bytesToWrite.return_value = 0
@@ -72,6 +72,14 @@ class FrameTests(unittest.TestCase):
                 **message, 'data': base64.b64encode(payload).decode('ascii'),
             })
         self.window.overlay = True
+        Window.bridge_message(self.window, message)
+        self.window.screen.set_image.assert_not_called()
+        self.window.core.write.assert_not_called()
+
+    def test_frame_is_ignored_during_window_shutdown(self):
+        self.window.native_size = (320, 240)
+        message, _ = make_frame(*self.window.native_size)
+        self.window.closing = True
         Window.bridge_message(self.window, message)
         self.window.screen.set_image.assert_not_called()
         self.window.core.write.assert_not_called()

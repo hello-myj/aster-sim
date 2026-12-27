@@ -83,7 +83,7 @@ class EffectLifecycle(TestCase):
             self.skipTest('Desktop Python dependencies are not installed')
         from main import Window
 
-        window = Mock()
+        window = Mock(closing=False)
         window.stop_audio = lambda **kw: Window.stop_audio(window, **kw)
         window.audio_message = lambda msg: Window.audio_message(window, msg)
         window.native_size = window.base_size = (480, 480)
